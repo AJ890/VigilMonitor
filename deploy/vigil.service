@@ -1,0 +1,23 @@
+# systemd unit for Linux / Raspberry Pi. Copy the project to /opt/vigil, create a "vigil" user, then:
+#   sudo cp deploy/vigil.service /etc/systemd/system/ && sudo systemctl enable --now vigil
+[Unit]
+Description=Vigil camera monitor
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=vigil
+WorkingDirectory=/opt/vigil
+ExecStart=/opt/vigil/.venv/bin/python -m vigil serve --host 0.0.0.0 --data /var/lib/vigil
+StateDirectory=vigil
+StateDirectoryMode=0700
+Restart=always
+RestartSec=5
+Nice=5
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

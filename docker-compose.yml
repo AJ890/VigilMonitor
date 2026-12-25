@@ -1,0 +1,19 @@
+services:
+  vigil:
+    build: .
+    restart: unless-stopped
+    stop_grace_period: 30s # to finish the files being recorded
+    ports: ["8088:8088"]
+    environment:
+      TZ: ${TZ:-America/Monterrey} # for alert schedules and file names
+    volumes:
+      # Kept by Docker. For a folder instead (Linux only): mkdir data && sudo chown 1000 data, and ./data:/data here.
+      - data:/data
+      # A NAS share mounted on the host can be passed in, then added in Storage as a "Folder" target:
+      # - /mnt/nas/cameras:/nas
+    # Finding cameras with "Scan network" needs multicast, so it only works with host networking (Linux):
+    # network_mode: host
+    # Intel/AMD hardware decoding, only useful for streams above 720p:
+    # devices: ["/dev/dri:/dev/dri"]
+volumes:
+  data:

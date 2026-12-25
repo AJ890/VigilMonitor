@@ -1,0 +1,114 @@
+/* Design tokens. Dark is the default because it surrounds video; light follows the system until the user
+   chooses (app.js then sets data-theme on <html>). The light block appears twice so that the right theme
+   shows before any script runs. */
+:root {
+  color-scheme: dark;
+
+  --ground: #101412;
+  --raised: #171c1a;
+  --raised-2: #1f2623;
+  --line: #2b3430;
+  --line-strong: #46524c;   /* control borders: 3:1 against the surfaces they sit on is carried by fill + text */
+  --text: #e6ebe8;
+  --muted: #93a09a;
+
+  --accent: #7fd6a3;
+  --on-accent: #0c1d14;
+  --accent-soft: #1c2f25;   /* selected backgrounds */
+  --warn: #e3c94f;
+  --error: #ff6f78;
+  --error-soft: #35191c;
+  --on-error: #25080b;
+
+  /* Detections only. */
+  --person: #ffb454;
+  --vehicle: #6cb6ff;
+  --animal: #d59bf6;
+  --alert: #ff7a6b;
+  --motion: #93a09a;
+
+  /* On top of video, in both themes. */
+  --video-ground: #0a0d0c;
+  --video-scrim: rgb(10 13 12 / .78);
+  --video-text: #e6ebe8;
+  --video-muted: #a9b5af;
+
+  --shadow: 0 8px 28px rgb(0 0 0 / .45);
+  --backdrop: rgb(6 9 8 / .62);
+
+  --sans: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --mono: ui-monospace, "Cascadia Mono", "SF Mono", Menlo, Consolas, monospace;
+  --t12: .75rem;
+  --t13: .8125rem;
+  --t15: .9375rem;
+  --t18: 1.125rem;
+  --t24: 1.5rem;
+
+  --r: 6px;
+  --r-video: 4px;
+  --control: 2.125rem;      /* control height, 34 px; 40 px on touch */
+  --nav: 5.25rem;
+  --fast: 140ms;
+}
+
+:root[data-theme="light"] {
+  color-scheme: light;
+  --ground: #f2f5f3;
+  --raised: #ffffff;
+  --raised-2: #e8edea;
+  --line: #d2dad6;
+  --line-strong: #9aa7a1;
+  --text: #17201b;
+  --muted: #58655f;
+  --accent: #1c7a4b;
+  --on-accent: #ffffff;
+  --accent-soft: #dceee4;
+  --warn: #7a5f00;
+  --error: #b4232f;
+  --error-soft: #fbe6e7;
+  --on-error: #ffffff;
+  --person: #a85c00;
+  --vehicle: #1a68b8;
+  --animal: #8740b5;
+  --alert: #c43a2a;
+  --motion: #6d7a74;
+  --shadow: 0 8px 28px rgb(20 32 26 / .18);
+  --backdrop: rgb(20 30 25 / .42);
+}
+@media (prefers-color-scheme: light) {
+  :root:not([data-theme]) {
+    color-scheme: light;
+    --ground: #f2f5f3;
+    --raised: #ffffff;
+    --raised-2: #e8edea;
+    --line: #d2dad6;
+    --line-strong: #9aa7a1;
+    --text: #17201b;
+    --muted: #58655f;
+    --accent: #1c7a4b;
+    --on-accent: #ffffff;
+    --accent-soft: #dceee4;
+    --warn: #7a5f00;
+    --error: #b4232f;
+    --error-soft: #fbe6e7;
+    --on-error: #ffffff;
+    --person: #a85c00;
+    --vehicle: #1a68b8;
+    --animal: #8740b5;
+    --alert: #c43a2a;
+    --motion: #6d7a74;
+    --shadow: 0 8px 28px rgb(20 32 26 / .18);
+    --backdrop: rgb(20 30 25 / .42);
+  }
+}
+
+@media (pointer: coarse) {
+  :root { --control: 2.5rem; }
+}
+/* An unscaled 4K wall display is read from across the room. */
+@media (min-width: 2800px) and (min-height: 1500px) {
+  :root { font-size: 24px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  :root { --fast: 0ms; }
+}

@@ -1,0 +1,19 @@
+{
+  "name": "Vigil",
+  "short_name": "Vigil",
+  "description": "Live view and recordings from your cameras",
+  "id": "/",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#101412",
+  "theme_color": "#101412",
+  "icons": [
+    { "src": "/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" },
+    { "src": "/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "maskable" }
+  ],
+  "shortcuts": [
+    { "name": "Monitor", "url": "/" },
+    { "name": "Events", "url": "/events" }
+  ]
+}

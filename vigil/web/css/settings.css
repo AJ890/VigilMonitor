@@ -1,0 +1,22 @@
+/* Settings page. */
+.narrow { max-width: 380px; }
+.facts-row { grid-template-columns: repeat(auto-fit, minmax(110px, 1fr)); gap: 12px 20px; }
+.facts-row > div { grid-template-columns: minmax(0, 1fr); gap: 2px; }
+.facts-row dd { font-size: var(--t15); }
+.form-divide { border-top: 1px solid var(--line); padding-top: 16px; }
+
+.rows { list-style: none; }
+.rows > li { display: flex; align-items: center; gap: 12px; padding: 10px 0; border-top: 1px solid var(--line); min-width: 0; }
+.rows > li:first-child { border-top: 0; padding-top: 0; }
+.rows > li:last-child { padding-bottom: 0; }
+.rows > li > .icon { color: var(--muted); }
+.rows-main { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.rows-main strong { font-weight: 600; }
+
+.gauges { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(300px, 100%), 1fr)); gap: 16px 28px; font-size: var(--t13); }
+.gauge { display: flex; flex-direction: column; gap: 6px; }
+.gauge .mono { color: var(--muted); }
+.nowrap { white-space: nowrap; }
+
+/* Messages stay clear of the buttons at the foot of a drawer. */
+:root:has(.drawer[open]) .toasts { bottom: 76px; }

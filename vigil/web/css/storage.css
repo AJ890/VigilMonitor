@@ -1,0 +1,63 @@
+/* Storage page: the journey of footage from this device to its copies. */
+.forecast { font-size: var(--t18); margin-top: -12px; }
+
+.journey { display: grid; grid-template-columns: minmax(0, 1fr) 7.5rem minmax(0, 1.15fr); row-gap: 16px; align-items: start; }
+.place { justify-content: flex-start; }
+.place-head { display: flex; align-items: center; gap: 12px; }
+.place-head > .icon { color: var(--muted); }
+.place-head > div { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.place-head p { color: var(--muted); font-size: var(--t13); }
+.place-head .icon-btn { margin: -4px -8px -4px 0; }
+.place .form-error { align-items: flex-start; flex-wrap: wrap; }
+.form-error > span { flex: 1 1 12rem; min-width: 0; }
+.place-none { align-self: stretch; }
+
+/* What travels, which way, how fast. */
+.place-flow { position: relative; align-self: stretch; align-content: start; display: grid; grid-template: auto 20px auto / 1fr 20px; align-items: center; justify-items: center; padding-top: 6px; color: var(--muted); font-size: var(--t12); text-align: center; }
+.place-flow > span { grid-column: 1 / -1; min-height: 1.45em; padding: 0 4px; }
+.place-flow::before { content: ''; grid-area: 2 / 1; width: 100%; border-top: 2px solid var(--line-strong); }
+.place-flow > .icon { grid-area: 2 / 2; margin-left: -14px; color: var(--line-strong); }
+/* From the second place on, the line branches off a trunk instead of starting inside nothing. */
+.place-flow ~ .place-flow::before { justify-self: end; width: calc(100% - 20px); }
+.place-flow:has(~ .place-flow)::after, .place-flow ~ .place-flow::after { content: ''; position: absolute; left: 20px; top: -17px; bottom: 0; border-left: 2px solid var(--line-strong); }
+.place-flow:not(.place-flow ~ .place-flow)::after { top: 33px; }
+.place-flow:not(:has(~ .place-flow))::after { bottom: auto; height: 51px; }
+.flow-from { display: none; }
+.place-flow.is-moving::before { border-color: var(--accent); }
+.place-flow.is-moving > .icon { color: var(--accent); }
+.place-flow.is-stopped::before { border-top-style: dashed; }
+
+.amount { display: flex; flex-direction: column; gap: 6px; }
+.amount-text { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 2px 12px; font-size: var(--t13); }
+.place-facts { display: flex; flex-wrap: wrap; gap: 10px 28px; }
+.place-facts dt { color: var(--muted); font-size: var(--t13); }
+
+.reach { list-style: none; display: grid; grid-template-columns: fit-content(14rem) minmax(4rem, 1fr) max-content; gap: 10px 16px; align-items: center; }
+.reach li { display: grid; grid-column: 1 / -1; grid-template-columns: subgrid; align-items: center; }
+.reach-bar > span { display: block; height: 14px; min-width: 2px; border-radius: 2px; background: var(--accent); }
+
+.place-form hr { margin: 0; width: 100%; }
+.place-test:empty { display: none; }
+.place-test .form-error { flex-wrap: wrap; align-items: center; }
+
+.clip-list { list-style: none; }
+.clip-list li { display: flex; align-items: center; gap: 8px 12px; padding: 10px 0; border-top: 1px solid var(--line); }
+.clip-list li:first-child { border-top: 0; padding-top: 0; }
+.clip-list li > div { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; overflow-wrap: anywhere; }
+.clip-list strong { font-weight: 500; }
+
+@media (max-width: 899.98px) {
+  .journey { grid-template-columns: minmax(0, 1fr); row-gap: 0; }
+  .place-flow { display: flex; justify-content: center; gap: 8px; min-height: 44px; padding: 0; }
+  .flow-from { display: inline; }
+  .journey > .place-flow::before, .journey > .place-flow::after { content: none; }
+  .place-flow > .icon { order: -1; rotate: 90deg; margin: 0; color: var(--muted); }
+  .place-flow > span { min-height: 0; padding: 0; }
+}
+@media (max-width: 599.98px) {
+  .reach { grid-template-columns: minmax(0, 1fr) max-content; row-gap: 14px; }
+  .reach li { row-gap: 4px; }
+  .reach-bar { grid-area: 2 / 1 / auto / -1; }
+  .clip-list li { flex-wrap: wrap; }
+  .clip-list li > div { flex-basis: calc(100% - 4rem); }
+}

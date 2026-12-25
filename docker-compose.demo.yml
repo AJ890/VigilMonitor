@@ -1,0 +1,19 @@
+# The demo with three looping test cameras:  docker compose -f docker-compose.demo.yml up -d --build
+name: vigil-demo
+services:
+  vigil:
+    build: { context: ., target: demo }
+    image: vigil:demo
+    container_name: vigil-demo
+    restart: unless-stopped
+    stop_grace_period: 30s # to finish the files being recorded
+    # Only this computer. "8088:8088" opens it to the whole network.
+    ports: ["127.0.0.1:8088:8088"]
+    environment:
+      TZ: ${TZ:-America/Monterrey} # for alert schedules and file names
+    volumes:
+      # Kept by Docker, not in a Windows or macOS folder: those are shared over a network file system, which is slow
+      # and not safe for the database.
+      - data:/data
+volumes:
+  data:
