@@ -546,24 +546,29 @@ export function Dialog({ title, onClose, children, footer, side, wide, busy, dir
 }
 
 const question = createStore(null);
-/* Resolves to true only when the user pressed the confirm button. `lost` lists what disappears. */
-export function confirmAction({ title, body, lost, confirm = 'Delete', cancel = 'Cancel', danger = true }) {
+/* Resolves to true only when the user pressed the confirm button. `lost` lists what disappears. With `option` ({label,
+   hint}) there is a switch, off at first, and pressing the button resolves to {option: whether it was on}. */
+export function confirmAction({ title, body, lost, option, confirm = 'Delete', cancel = 'Cancel', danger = true }) {
   question.get()?.answer(false);
   return new Promise((resolve) => {
     const answer = (value) => {
       question.set(null);
       resolve(value);
     };
-    question.set({ title, body, lost, confirm, cancel, danger, answer });
+    question.set({ title, body, lost, option, confirm, cancel, danger, answer });
   });
 }
 function ConfirmHost() {
   const q = useStore(question);
-  if (!q) return null;
-  return html`<${Dialog} key=${q.title} title=${q.title} onClose=${() => q.answer(false)} class="confirm" footer=${html`
+  return q && html`<${Question} key=${q.title} q=${q} />`;
+}
+function Question({ q }) {
+  const [option, setOption] = useState(false);
+  return html`<${Dialog} title=${q.title} onClose=${() => q.answer(false)} class="confirm" footer=${html`
       <${Button} onClick=${() => q.answer(false)} data-autofocus=${true}>${q.cancel}<//>
-      <${Button} variant=${q.danger ? 'danger' : 'primary'} onClick=${() => q.answer(true)}>${q.confirm}<//>`}>
+      <${Button} variant=${q.danger ? 'danger' : 'primary'} onClick=${() => q.answer(q.option ? { option } : true)}>${q.confirm}<//>`}>
     ${q.body && html`<p>${q.body}</p>`}
+    ${q.option && html`<${Toggle} ...${q.option} checked=${option} onChange=${setOption} />`}
     ${q.lost?.length > 0 && html`<div class="lost"><p>This will be lost:</p><ul>${q.lost.map((x) => html`<li>${x}</li>`)}</ul></div>`}
   <//>`;
 }
@@ -667,11 +672,12 @@ export function Banner({ tone = 'info', title, children, action }) {
   return html`<div class="banner banner-${tone}" role=${tone === 'error' ? 'alert' : undefined}><${Icon} name=${tone === 'info' ? 'info' : 'warning'} />
     <div>${title && html`<strong>${title}</strong>`}${children && html`<div>${children}</div>`}</div>${action}</div>`;
 }
-export function Meter({ value, max, label, tone }) {
+/* `mark` (0..1 of max) draws a limit. */
+export function Meter({ value, max, label, tone, mark }) {
   const part = max > 0 ? Math.min(1, Math.max(0, value / max)) : 0;
   const level = tone ?? (part > 0.97 ? 'error' : part > 0.9 ? 'warn' : 'ok');
   return html`<div class="meter meter-${level}" role="meter" aria-label=${label} aria-valuemin="0" aria-valuemax="100" aria-valuenow=${Math.round(part * 100)}>
-    <span style=${{ width: `${part * 100}%` }}></span></div>`;
+    <span style=${{ width: `${part * 100}%` }}></span>${mark > 0 && html`<i style=${{ left: `${mark * 100}%` }}></i>`}</div>`;
 }
 export const Kbd = ({ children }) => html`<kbd>${children}</kbd>`;
 export function PageHead({ title, description, actions, back }) {

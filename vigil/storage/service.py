@@ -38,6 +38,7 @@ OUTAGE_RETRY_MAX = 300.0  # an unreachable target is probed at least this often,
 OUTAGE_ALERT = 900.0
 STATUS_TTL = 5.0
 LATE = 900.0  # segments reach the database at most this long after they start (pre-roll waits in memory)
+OUTAGE_CLIP = 60.0  # an offline event shows this long before the picture was lost; clipRange() in events.js does the same
 MAX_SEGMENT = 300.0  # no segment is longer; lets time queries use the index
 DELETE_BATCH = 10  # files deleted per hold of the database lock
 REMOVED_DAYS = 14.0  # how long the footage of a camera stays that was deleted without it
@@ -52,7 +53,7 @@ _HAS_COPY = "EXISTS(SELECT 1 FROM copies c WHERE c.segment_id=segments.id AND c.
 
 def _wanted(t: Target, now: float) -> tuple[str, list[Any]]:
     """SQL condition on segments `s` this target should hold."""
-    sql, args = ["1"], []
+    sql, args = ["s.camera!=''"], []  # '': deleted by the user, see api/purge.py
     if t.what == "events":
         sql.append("(s.event=1 OR s.keep=1)")
     if t.retain_days:
@@ -155,7 +156,7 @@ class StorageService:
         self._stop_offload(id)
         with self._tx():
             self.db.execute("DELETE FROM copies WHERE target=?", (id,))
-            self.db.execute(f"DELETE FROM segments WHERE local=0 AND NOT {_HAS_COPY}")
+            self.db.execute(f"DELETE FROM segments WHERE local=0 AND camera!='' AND NOT {_HAS_COPY}")
         with self.db.lock:
             ready = self.db.get("storage_ready", {})
             if ready.pop(id, None):
@@ -231,13 +232,13 @@ class StorageService:
         Runs again as segments arrive, because the post-roll is written after its event ended."""
         since = time.time() - LATE if since is None else since
         cams = self._record_configs()
-        rows = self.db.all("SELECT camera, start, end FROM events WHERE start>? AND (end IS NULL OR end>?)",
+        rows = self.db.all("SELECT camera, kind, start, end FROM events WHERE start>? AND (end IS NULL OR end>?)",
                            (since - 7 * DAY, since))
         self._mark("event", rows, cams)
         self._mark("keep", self._starred(), cams)
 
     def _starred(self) -> list[dict[str, Any]]:
-        return self.db.all("SELECT camera, start, end FROM events WHERE starred=1")
+        return self.db.all("SELECT camera, kind, start, end FROM events WHERE starred=1")
 
     def _starred_windows(self, cams: dict[str, RecordConfig]) -> list[tuple[str, float, float]]:
         return [(e["camera"], *self._window(e, cams)) for e in self._starred()]
@@ -249,7 +250,8 @@ class StorageService:
     def _window(event: dict[str, Any], cams: dict[str, RecordConfig]) -> tuple[float, float]:
         rec = cams.get(event["camera"]) or RecordConfig()
         end = event["end"] if event["end"] is not None else max(time.time(), event["start"])
-        return event["start"] - rec.pre_seconds, end + rec.post_seconds
+        before = max(rec.pre_seconds, OUTAGE_CLIP) if event["kind"] == "offline" else rec.pre_seconds
+        return event["start"] - before, end + rec.post_seconds
 
     def _mark(self, column: str, events: Iterable[dict[str, Any]], cams: dict[str, RecordConfig]) -> None:
         for e in events:
@@ -323,7 +325,7 @@ class StorageService:
         pending = "(" + (" OR ".join(sql for sql, _ in waiting) or "0") + ")"
         pending_args = [a for _, args in waiting for a in args]
 
-        for row in self.db.all("SELECT DISTINCT camera FROM segments"):
+        for row in self.db.all("SELECT DISTINCT camera FROM segments WHERE camera!=''"):
             # Footage of a camera that was removed from the configuration still expires.
             rec = cams.get(row["camera"]) or RecordConfig(retain_days=REMOVED_DAYS, event_retain_days=REMOVED_DAYS)
             plain = now - max(rec.retain_days * DAY, GRACE)
@@ -434,7 +436,9 @@ class StorageService:
                 self._drop_empty(ids)
 
     def _drop_empty(self, ids: list[int]) -> None:
-        self.db.execute(f"DELETE FROM segments WHERE local=0 AND id IN ({_marks(len(ids))}) AND NOT {_HAS_COPY}", ids)
+        # Not those the user deleted: a copy counted as failed may exist, and the purger still has to look for it.
+        self.db.execute(f"DELETE FROM segments WHERE local=0 AND camera!='' AND id IN ({_marks(len(ids))}) "
+                        f"AND NOT {_HAS_COPY}", ids)
 
     @contextmanager
     def _tx(self) -> Iterator[None]:
@@ -539,7 +543,7 @@ class StorageService:
             log.warning("%d recordings are missing from the disk", len(ids))
         for i in range(0, len(ids), 500):
             self._local_gone(ids[i:i + 500])
-        self.db.execute(f"DELETE FROM segments WHERE local=0 AND NOT {_HAS_COPY}")
+        self.db.execute(f"DELETE FROM segments WHERE local=0 AND camera!='' AND NOT {_HAS_COPY}")
 
     def _exists(self, rel: str) -> bool:
         try:

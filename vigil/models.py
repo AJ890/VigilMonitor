@@ -54,6 +54,7 @@ class DetectConfig(Model):
     objects: list[str] = ["person", "car", "truck", "bus", "motorcycle", "bicycle", "dog", "cat"]
     min_score: float = Field(default=0.45, ge=0.05, le=0.99)
     motion_sensitivity: int = Field(default=60, ge=1, le=100)  # higher = more sensitive
+    motion_limit: int = Field(default=0, ge=0, le=95)  # percent of "Motion now"; less movement than this counts as none
     tamper: bool = True  # covered / blurred / moved camera
 
     @field_validator("objects")
@@ -86,6 +87,7 @@ class Camera(Model):
     id: str
     name: str = Field(min_length=1, max_length=80)
     enabled: bool = True
+    watch_only: bool = False  # live video only: no footage, events or alerts, whatever `detect` and `record` say
     main_url: str = Field(max_length=1024)  # full quality: recorded, and shown when one camera is focused
     sub_url: str = Field(default="", max_length=1024)  # small stream: analysed, and shown in the grid
     transport: Literal["tcp", "udp"] = "tcp"

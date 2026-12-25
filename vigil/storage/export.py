@@ -152,7 +152,7 @@ class Exporter:
     def _still_to_come(self, camera: str, end: float) -> float:
         """Seconds until the segment that holds `end` is on disk at the latest; not above 0 when it should be there."""
         cam = self.ctx.db.camera(camera)
-        if not cam or not cam.enabled or cam.record.mode == "off":
+        if not cam or not cam.enabled or cam.watch_only or cam.record.mode == "off":
             return 0.0
         # `end` is only ahead when the clock was put back since; that must not hold up the queue for as long.
         return self.ctx.db.settings().segment_seconds + MARGIN + min(0.0, end - time.time())

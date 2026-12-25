@@ -485,6 +485,221 @@ def test_one_undeletable_copy_does_not_stop_a_purge(ctx, svc, tmp_path, monkeypa
     assert not p._purge("front", until, until) and len(tries) == purge.GIVE_UP  # it is away: no 31 timeouts
 
 
+# --- deleting events with their footage --------------------------------------
+def test_deleting_an_event_with_its_footage(ctx, svc, tmp_path):
+    t = nas(ctx, tmp_path)
+    start = NOW - 5000
+    segs = [add(ctx, start + 10 * i, event=1, keep=int(i == 2)) for i in range(12)]
+    other = add(ctx, start + 20, camera="yard")
+    add_event(ctx, "a", start + 22, start + 28, starred=1)  # with 5 s before and 10 s after: segments 1 to 3
+    add_event(ctx, "b", start + 41, start + 55)  # segments 3 to 6
+    add_event(ctx, "c", start + 80, start + 81)
+    work_until_idle(_Offload(svc, t))
+    paths = {i: row(ctx, s)["path"] for i, s in enumerate(segs)}
+    marker = tmp_path / "nas" / MARKER
+    marker.rename(tmp_path / "away")
+    p = purge.Purger(ctx, threading.Event())
+    assert [e["id"] for e in p.delete_events(["a", "gone"], True)] == ["a"]
+    # Segment 3 shows event b too. The others are out of sight at once, and not offered to any target.
+    assert ids(ctx, "camera='front'") == set(segs) - {segs[1], segs[2]} and ids(ctx, "camera=''") == {segs[1], segs[2]}
+    nas(ctx, tmp_path, "second", what="events")
+    assert not any(s["camera"] == "" for s in _Offload(svc, ctx.db.target("second"))._work())
+    assert not p._delete("camera=''", (), "events")
+    assert ids(ctx, "camera=''") == {segs[1], segs[2]} == ids(ctx, "local=0")  # the target is away
+    # What is decided stays decided, even if the event that protected a segment goes meanwhile.
+    p.delete_events(["b"], False)
+    svc.reconcile(NOW)
+    svc.mark_events(0)
+    svc.retention()
+    (tmp_path / "away").rename(marker)
+    assert p._delete("camera=''", (), "events") and p._delete("camera=''", (), "events")
+    left = {paths[i] for i in range(12) if i not in (1, 2)} | {row(ctx, other)["path"]}
+    assert files(ctx) == left == {f.relative_to(tmp_path / "nas").as_posix() for f in (tmp_path / "nas").rglob("*.mp4")}
+    assert ids(ctx) == set(segs) - {segs[1], segs[2]} | {other} and [e["id"] for e in ctx.db.all("SELECT id FROM events")] == ["c"]
+
+
+def test_copies_that_are_checked_again_are_deleted_too(ctx, svc, tmp_path):
+    t = nas(ctx, tmp_path)
+    seg = add(ctx, NOW - 5000)
+    work_until_idle(_Offload(svc, t))
+    ctx.db.execute("UPDATE copies SET state='failed'")  # as after the target was away or edited
+    nas(ctx, tmp_path, "never", options={"path": str(tmp_path / "no" / "such" / "disk")})
+    copied(ctx, seg, "never", "failed")
+    copied(ctx, seg, "removed")
+    add_event(ctx, "a", NOW - 4998, NOW - 4995)
+    p = purge.Purger(ctx, threading.Event())
+    p.delete_events(["a"], True)
+    assert p._delete("camera=''", (), "events")
+    assert not list((tmp_path / "nas").rglob("*.mp4")) and not files(ctx) and row(ctx, seg) is None
+
+
+def test_a_copy_that_ends_during_the_deletion_is_not_forgotten(ctx, svc, tmp_path, monkeypatch):
+    t = nas(ctx, tmp_path)
+    seg = add(ctx, NOW - 5000)
+    add_event(ctx, "a", NOW - 4998, NOW - 4995)
+    o = _Offload(svc, t)
+    o._backend = o._prepare()
+    p = purge.Purger(ctx, threading.Event())
+    p.delete_events(["a"], True)
+    real = p._delete_segment
+
+    def and_then_the_upload_ends(*args):
+        done = real(*args)
+        o._backend.put(ctx.db.path if hasattr(ctx.db, "path") else Path(__file__), row(ctx, seg)["path"], o.limiter)
+        o._record(row(ctx, seg), 1000)
+        return done
+    monkeypatch.setattr(p, "_delete_segment", and_then_the_upload_ends)
+    assert not p._delete("camera=''", (), "events") and row(ctx, seg)
+    monkeypatch.undo()
+    assert p._delete("camera=''", (), "events") and row(ctx, seg) is None and not list((tmp_path / "nas").rglob("*.mp4"))
+    o._backend.close()
+
+
+def test_an_owed_deletion_outlives_reconcile_and_a_removed_target(ctx, svc, tmp_path):
+    t = nas(ctx, tmp_path)
+    seg = add(ctx, NOW - 5000)
+    work_until_idle(_Offload(svc, t))
+    ctx.db.execute("UPDATE copies SET state='failed'")  # being checked again
+    marker = tmp_path / "nas" / MARKER
+    marker.rename(tmp_path / "away")
+    add_event(ctx, "a", NOW - 4998, NOW - 4995)
+    p = purge.Purger(ctx, threading.Event())
+    p.delete_events(["a"], True)
+    assert not p._delete("camera=''", (), "events")
+    svc.reconcile(NOW)
+    svc.forget_target("another")
+    svc._local_gone([seg])
+    assert row(ctx, seg)
+    (tmp_path / "away").rename(marker)
+    assert p._delete("camera=''", (), "events") and not list((tmp_path / "nas").rglob("*.mp4")) and not row(ctx, seg)
+
+
+def test_copies_that_can_never_be_deleted_do_not_block_the_others(ctx, svc, tmp_path, monkeypatch):
+    nas(ctx, tmp_path)
+    segs = [add(ctx, NOW - 5000 + 10 * i, file=False, local=0) for i in range(30)]
+    for s in segs:
+        copied(ctx, s)
+    (tmp_path / "nas").mkdir()
+    (tmp_path / "nas" / MARKER).touch()
+    ctx.db.execute("UPDATE segments SET camera=''")
+    stuck = {row(ctx, s)["path"] for s in segs[:purge.GIVE_UP + 2]}
+    refuse_to_delete(monkeypatch, lambda key: key in stuck)
+    p = purge.Purger(ctx, threading.Event())
+    for _ in range(2):
+        assert not p._delete("camera=''", (), "events")
+    assert ids(ctx, "1") == set(segs[:purge.GIVE_UP + 2])
+
+
+def test_a_refused_password_is_not_repeated(ctx, tmp_path, monkeypatch):
+    nas(ctx, tmp_path)
+    for i in range(5):
+        copied(ctx, add(ctx, time.time() - 60 + 10 * i))
+    add_event(ctx, "a", time.time() - 60, time.time() - 5)
+    monkeypatch.setattr(purge, "RECENT_RETRY", 0.05)
+    tries = []
+
+    def refused(target):
+        tries.append(target.id)
+        raise TargetError("The NAS rejected the user name or password.", True)
+    monkeypatch.setattr("vigil.storage.targets.open_target", refused)
+    p = purge.Purger(ctx, threading.Event())
+    p.delete_events(["a"], True)
+    p.start()
+    wait_for(lambda: tries)
+    time.sleep(0.6)
+    p.stopping.set()
+    p.join(5)
+    assert len(tries) == 1
+
+
+def test_every_new_deletion_is_not_another_refused_sign_in(ctx, tmp_path, monkeypatch):
+    t = nas(ctx, tmp_path)
+    tries = []
+
+    def refused(target):
+        tries.append(target.id)
+        raise TargetError("The NAS rejected the user name or password.", True)
+    monkeypatch.setattr("vigil.storage.targets.open_target", refused)
+    p = purge.Purger(ctx, threading.Event())
+    for i in range(5):
+        seg = add(ctx, NOW - 5000 + 100 * i)
+        copied(ctx, seg)
+        add_event(ctx, f"e{i}", NOW - 4995 + 100 * i, NOW - 4994 + 100 * i)
+        p.delete_events([f"e{i}"], True)
+        assert not p._delete("camera=''", (), "events") and not row(ctx, seg)["local"]
+    assert len(tries) == 1
+    t.options["path"] = str(tmp_path / "other")  # somebody corrected the settings
+    ctx.db.save_target(t)
+    assert not p._delete("camera=''", (), "events") and len(tries) == 2
+
+
+def test_what_another_event_saved_stays_when_that_one_goes_without_its_video(ctx):
+    now = time.time()
+    shared, own = add(ctx, now - 30), add(ctx, now - 60)
+    add_event(ctx, "a", now - 58, now - 22)
+    add_event(ctx, "b", now - 28, now - 22)
+    p = purge.Purger(ctx, threading.Event())
+    p.delete_events(["a"], True)
+    assert ids(ctx, "camera=''") == {own}
+    p.delete_events(["b"], False)
+    late = add(ctx, now - 45)
+    assert p._claim_recent() and ids(ctx, "camera=''") == {own, late} and row(ctx, shared)["camera"] == "front"
+    assert ctx.messages[-1] == {"type": "events_deleted", "ids": [], "footage": True}
+    said = len(ctx.messages)
+    assert p._claim_recent() and len(ctx.messages) == said
+
+
+def test_an_outage_shows_the_minute_before_it(ctx, svc):
+    start = NOW - 5000
+    segs = [add(ctx, start + 10 * i) for i in range(12)]
+    ctx.db.execute("INSERT INTO events(id,camera,kind,start,end) VALUES('out','front','offline',?,?)", (start + 100, start + 500))
+    add_event(ctx, "a", start + 56, start + 58)  # segments 5 and 6, but the clip of the outage begins at 4
+    p = purge.Purger(ctx, threading.Event())
+    p.delete_events(["a"], True)
+    assert ids(ctx, "camera=''") == set()
+    p.delete_events(["out"], True)
+    assert ids(ctx, "camera='front'") == set(segs[:4])
+
+
+def test_recent_events_are_not_forgotten_when_vigil_was_off(ctx):
+    now = time.time()
+    add_event(ctx, "a", now - 6, None)
+    p = purge.Purger(ctx, threading.Event())
+    p.delete_events(["a"], True)
+    assert [m["ids"] for m in ctx.messages if m["type"] == "events_deleted"] == [["a"]]
+    ctx.db.put(purge.RECENT, [[*j[:3], j[3] - 5000, j[4]] for j in ctx.db.get(purge.RECENT)])
+    last = add(ctx, now - 9)  # written while stopping
+    assert not p._claim_recent() and row(ctx, last)["camera"] == "" and not ctx.db.get(purge.RECENT)
+
+
+def test_footage_that_is_written_after_its_event_was_deleted(ctx, purger, monkeypatch):
+    now = time.time()
+    monkeypatch.setattr(purge, "RECENT_RETRY", 0.05)
+    add_event(ctx, "a", now - 6, None)
+    add_event(ctx, "old", now - 5000, now - 4990)
+    before = add(ctx, now - 40)
+    assert len(purger.delete_events(["a", "old"], True)) == 2 and len(ctx.db.get(purge.RECENT)) == 1
+    late, after = add(ctx, now - 9), add(ctx, now + 60)  # the recorder has only now finished it
+    wait_for(lambda: row(ctx, late) is None)
+    assert ids(ctx) == {before, after}
+    real = time.time
+    monkeypatch.setattr(time, "time", lambda: real() - 86400)  # the clock is put right: the times mean something else now
+    wait_for(lambda: not ctx.db.get(purge.RECENT))
+    again = add(ctx, now - 9)
+    time.sleep(0.2)
+    assert row(ctx, again)["camera"] == "front"
+
+
+def test_a_failure_deletes_neither_events_nor_footage(ctx, monkeypatch):
+    seg = add(ctx, NOW - 5000)
+    add_event(ctx, "a", NOW - 4998, NOW - 4995)
+    p = purge.Purger(ctx, threading.Event())
+    monkeypatch.setattr(p, "_claim", lambda windows: 1 / 0)
+    with pytest.raises(ZeroDivisionError):
+        p.delete_events(["a"], True)
+    assert ctx.db.one("SELECT 1 FROM events") and row(ctx, seg)["camera"] == "front"
+
+
 def refuse_to_delete(monkeypatch, refused):
     from vigil.storage.targets import PathBackend
     tries, real = [], PathBackend._delete

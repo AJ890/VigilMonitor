@@ -6,7 +6,7 @@ import {
   NumberField, PageHead, RangeField, SecretField, Section, SelectField, Segmented, Spinner, Status, Tabs, TextField, Toggle, fmt, go,
   route, toast, useAction, useAsync, useLeaveGuard,
 } from './ui.js';
-import { SaveBar, cameraState, codecText, invalid, modelName, modelOptions, objectList, streamText, useDraft, usePoll } from './common.js';
+import { SaveBar, cameraState, codecText, invalid, modelName, modelOptions, objectList, setWatchOnly, streamText, useDraft, usePoll } from './common.js';
 import { Scene, ZoneEditor } from './zones.js';
 
 const enc = encodeURIComponent;
@@ -401,7 +401,9 @@ function DetectionSection({ cam, set }) {
           hint="A larger model finds smaller and more distant things but takes more power. Give it to the cameras that need it." />
         ${broken && html`<${Banner} tone="warn" title="This model is not working">${broken} Cameras that use it go on with motion only.<//>`}`}<//>
     <${Section} title="Motion">
-      <${RangeField} label="Sensitivity" min=${1} max=${100} value=${detect.motion_sensitivity} onChange=${change('motion_sensitivity')} hint="Higher reacts to smaller and slower changes. If trees or rain set it off, first draw a mask over them in Zones." />
+      <${RangeField} label="Sensitivity" min=${1} max=${100} value=${detect.motion_sensitivity} onChange=${change('motion_sensitivity')} hint="What counts as movement at all: higher notices smaller and fainter changes. If trees or rain set it off, first draw a mask over them in Zones." />
+      <${RangeField} label="Motion limit" min=${0} max=${95} step=${5} value=${detect.motion_limit} format=${(v) => (v ? `${v}%` : 'Off')} onChange=${change('motion_limit')}
+        hint=${`${detect.motion_limit ? `Below ${detect.motion_limit}% of "Motion now" no event starts${detect.enabled ? ', not even for a person or a car' : ''}. Distant things move little of the picture, so a high limit misses them.` : 'Any movement can start an event. Raise it to ignore small ones: the line in "Motion now" shows where it is.'} Continuous recording goes on regardless.`} />
       <${Toggle} label="Warn when the camera is covered, blurred or moved" checked=${detect.tamper} onChange=${change('tamper')} />
       <${Disclosure} summary="Analysis rate and size" hint="With the model, these decide how much power this camera takes. Live view and recordings are not affected: their frame rate is under Stream.">
         <div class="fields"><${NumberField} label="Pictures per second" required min="0.5" max="15" step="0.5" value=${detect.fps} onChange=${change('fps')} hint="5 is enough to follow people and cars. The Eco power profile halves it." />
@@ -427,7 +429,7 @@ function RecordingSection({ cam, camera, set }) {
 }
 
 /* How strongly the picture moves right now: the thing to watch while changing the sensitivity. */
-function MotionNow({ camera }) {
+function MotionNow({ camera, limit }) {
   const [level, set] = useState(0);
   const timer = useRef();
   useBus('tracks', (m) => {
@@ -437,7 +439,10 @@ function MotionNow({ camera }) {
     timer.current = setTimeout(() => set(0), 2000);
   });
   useEffect(() => () => clearTimeout(timer.current), []);
-  return html`<div class="stack-s"><div class="row spread small"><span>Motion now</span><span class="mono">${percent(level)}</span></div><${Meter} label="Motion now" value=${level} max=${1} tone="ok" /></div>`;
+  const below = level * 100 < limit;
+  return html`<div class="stack-s"><div class="row spread small"><span>Motion now</span><span class="mono">${percent(level)}</span></div>
+    <${Meter} label="Motion now" value=${level} max=${1} tone=${below ? 'off' : 'ok'} mark=${limit / 100} />
+    ${limit > 0 && html`<p class="small muted">${below ? 'Below the limit: starts no event.' : 'Above the limit.'}</p>`}</div>`;
 }
 
 const SECTIONS = ['stream', 'detection', 'recording', 'zones'];
@@ -465,6 +470,7 @@ function CameraEditor({ camera, section }) {
   return html`<div class="page wide"><${PageHead} title=${base.name} back=${{ href: '/cameras', label: 'Back to cameras' }}
       description=${html`<${Status} tone=${state.tone}>${state.text}${state.note && `, ${state.note}`}<//>`} actions=${html`<${Button} class="open-monitor" icon="monitor" href=${`/?camera=${enc(camera.id)}`}>Open on Monitor<//>`} />
     ${state.detail && html`<${Banner} tone=${state.tone === 'warn' ? 'warn' : 'error'}>${state.detail}<//>`}
+    ${camera.watch_only && camera.enabled !== false && html`<${Banner} title="View only" action=${html`<${Button} onClick=${() => setWatchOnly(camera, false)}>Turn on<//>`}>Events and recording are off for this camera. The settings below count again once they are on.<//>`}
     <${Tabs} label="Camera settings" value=${section} onChange=${(id) => go(`/cameras/${enc(camera.id)}/${id}`, { replace: true })}
       tabs=${[{ id: 'stream', label: 'Stream' }, { id: 'detection', label: 'Detection' }, { id: 'recording', label: 'Recording' }, { id: 'zones', label: 'Zones', count: cam.zones.length }]} />
     <form ref=${form} class="stack" novalidate onSubmit=${(e) => { e.preventDefault(); if (draft.dirty && !busy && !invalid(form.current)) save(); }}>
@@ -474,7 +480,7 @@ function CameraEditor({ camera, section }) {
           ${section === 'detection' && html`<${DetectionSection} cam=${cam} set=${draft.set} />`}
           ${section === 'recording' && html`<${RecordingSection} cam=${cam} camera=${camera} set=${draft.set} />`}</div>
         <aside class="stack editor-side"><${Scene} camera=${camera} tracks=${section === 'detection'} />
-          ${section === 'detection' && html`<${MotionNow} camera=${camera} />`}
+          ${section === 'detection' && html`<${MotionNow} camera=${camera} limit=${cam.detect.motion_limit || 0} />`}
           ${main?.width > 0 && html`<dl class="facts"><div><dt>Recorded stream</dt><dd>${streamText(main)}</dd></div>${sub?.width > 0 && html`<div><dt>Small stream</dt><dd>${streamText(sub)}</dd></div>`}
             <div><dt>Analysed</dt><dd>${fmt.number(fps, 1)} pictures per second</dd></div></dl>`}</aside></div>`}
       <${SaveBar} draft=${draft} busy=${busy} error=${error} note=${restarts && 'The camera reconnects when you save.'} />
@@ -537,6 +543,7 @@ function CameraRow({ camera, admin, index, count, onMove, onDelete }) {
     '-',
     index > 0 && { label: 'Move up', icon: 'up', onSelect: () => onMove(index, index - 1) },
     index < count - 1 && { label: 'Move down', icon: 'down', onSelect: () => onMove(index, index + 1) },
+    on && { label: camera.watch_only ? 'Turn events and recording on' : 'View only, no events or recording', icon: camera.watch_only ? 'motion' : 'eye', onSelect: () => setWatchOnly(camera, !camera.watch_only) },
     { label: on ? 'Turn off' : 'Turn on', icon: 'power', onSelect: () => turn(!on) },
     '-',
     { label: 'Delete camera', icon: 'trash', danger: true, onSelect: () => onDelete(camera) },
@@ -549,8 +556,8 @@ function CameraRow({ camera, admin, index, count, onMove, onDelete }) {
       ${main?.width > 0 && html`<div><dt>Recorded stream</dt><dd>${streamText(main)}</dd></div>`}
       ${sub?.width > 0 && html`<div><dt>Small stream</dt><dd>${streamText(sub)}</dd></div>`}
     </dl>
-    <dl class="camera-facts"><div><dt>Footage</dt><dd>${RECORDS[record.mode]}${kept}</dd></div>
-      <div><dt>Detects</dt><dd>${looks || 'Nothing'}${zones.length > 0 && `, ${zones.length === 1 ? '1 zone' : `${zones.length} zones`}`}</dd></div></dl>
+    <dl class="camera-facts"><div><dt>Footage</dt><dd>${camera.watch_only ? 'Not recorded while view only' : RECORDS[record.mode] + kept}</dd></div>
+      <div><dt>Detects</dt><dd>${camera.watch_only ? 'Nothing while view only' : looks || 'Nothing'}${!camera.watch_only && zones.length > 0 && `, ${zones.length === 1 ? '1 zone' : `${zones.length} zones`}`}</dd></div></dl>
     ${admin && html`<${Menu} label=${`Options for ${camera.name}`} items=${menu} />`}</li>`;
 }
 

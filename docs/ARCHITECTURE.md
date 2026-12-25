@@ -83,6 +83,10 @@ Line direction: looking from the first point A to the second point B, `a_to_b` m
   `{"type":"event","phase":"start"|"update"|"end","event":{row as dict; zones and box decoded}}`.
 - With no motion and no moving tracks no inference happens at all.
 
+- `detect.motion_limit` (percent, 0 = off): frames whose `level` is lower count as without motion, so they start no event, trigger no recording and wake no AI. The level itself is still published and stored.
+- `Camera.watch_only`: live video only. The worker has no pipeline (`worker.vision is None`), the recorder rests (`Recorder.rest`) and no offline events are made; `detect` and `record` keep their settings. Changing it does not touch the streams (`CameraWorker.set_watch_only`).
+- Bus: `{"type":"events_deleted","ids":[...],"footage":bool}` from `api/purge.py`, so that open pages drop them and load the timeline again.
+
 ## Storage: `vigil/storage/`
 `targets.py`: `open_target(target) -> Backend` with `.put(local_path, key, limiter) .open(key, start, length) -> iterator[bytes] .size(key) -> int|None .delete(key) .usage() -> {"used","free","total"}|None .test() -> None (raises TargetError with a human message) .close()`.
 Kinds in `models.Target`. Uploads go to a temp name then rename where the protocol allows; the size is verified. Keys are validated: relative, no `..`.
@@ -127,8 +131,9 @@ Every non-GET request needs header `X-Vigil: 1`; WebSockets check `Origin` again
 | GET `/api/segments/{id}.mp4` | supports Range |
 | GET `/api/events?from=&to=&cameras=&kinds=&labels=&zone=&q=&starred=&unreviewed=&before=&before_id=&limit=` | newest first, `{"events":[...],"more":bool}` |
 | GET `/api/events/summary?from=&to=` | counts by camera, label, kind and hour, plus `unreviewed` |
-| GET `/api/events/{id}`, `/api/events/{id}/thumb.jpg`; PATCH `{reviewed?,starred?}`; DELETE (A) | |
+| GET `/api/events/{id}`, `/api/events/{id}/thumb.jpg`; PATCH `{reviewed?,starred?}`; DELETE `?footage=` (A) | |
 | POST `/api/events/review` | `{"ids":[...]}` or `{"before":t}` marks reviewed |
+| POST `/api/events/delete` (A) | `{"ids":[...],"footage":false}`, at most 5000 → `{"deleted":n}`; removes the events and their pictures. With `footage` also the segments they show, here and on every target, except those that a remaining event shows too. Such segments lose their camera (`camera=''`), which hides them at once; `api/purge.py` deletes the files, also after a restart or when a target is back |
 | GET/POST `/api/exports`, GET `/api/exports/{id}/file`, DELETE `/api/exports/{id}` (A) | |
 | GET `/api/storage`, GET/POST `/api/targets` (A), PUT/DELETE `/api/targets/{id}` (A), POST `/api/targets/test` (A), POST `/api/targets/{id}/retry` (A) | |
 | GET/PUT `/api/settings` (A), POST `/api/channels/test` (A), POST `/api/notifications/pause` | |

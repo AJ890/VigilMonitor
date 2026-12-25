@@ -115,7 +115,7 @@ class Recorder:
         self._monotonic = monotonic
         self._ahead = clock() - monotonic()  # changes only when somebody sets the computer's clock
         self._cam = cam
-        self._mode = cam.record.mode
+        self._mode = "off" if cam.watch_only else cam.record.mode
         self._pre = cam.record.pre_seconds
         self._post = cam.record.post_seconds
         self._segment_seconds = segment_seconds
@@ -168,15 +168,23 @@ class Recorder:
             self._decide()
 
     def push(self, item: Init | Fragment) -> None:
-        if self._mode == "off":
-            return
         with self._lock:
             if isinstance(item, Init):
                 self._finish_stream()
-                self._init = item
-            elif self._init:
+                self._init = item  # also when off: rest(False) needs it
+            elif self._init and self._mode != "off":
                 self._add(item)
                 self._decide()
+
+    def rest(self, on: bool) -> None:
+        """Keep nothing from now on, or go on recording, without touching the stream."""
+        with self._lock:
+            if on:
+                self._finish_stream()
+                self._decide(final=True)
+                self._finish_segment()
+                self._windows.clear()
+            self._mode = "off" if on else self._cam.record.mode
 
     def end_of_stream(self) -> None:
         with self._lock:
@@ -734,9 +742,9 @@ class _Stream:
     def _analyse(self, newest: _Newest) -> None:
         worker, failed = self.worker, 0
         while (frame := newest.take()) is not None:
-            if worker.vision:
+            if vision := worker.vision:  # it can be swapped or taken away at any time
                 try:
-                    worker.vision.process(frame)
+                    vision.process(frame)
                 except Exception:
                     failed += 1
                     if failed in (1, 10, 100) or failed % 10_000 == 0:
@@ -777,6 +785,7 @@ class CameraWorker:
     def __init__(self, ctx: "Context", cam: Camera) -> None:
         self.ctx = ctx
         self.cam = cam
+        self.watch_only = cam.watch_only
         self.vision: Vision | None = None
         self.frame: Frame | None = None
         self.stopping = threading.Event()
@@ -831,6 +840,21 @@ class CameraWorker:
 
     def trigger(self, kind: str, t: float) -> None:
         self.recorder.trigger(kind, t)
+
+    def set_watch_only(self, on: bool) -> None:
+        """Live video goes on; only recording and offline events stop. The analysis is up to the caller."""
+        ended = None
+        with self._lock:
+            if on == self.watch_only:
+                return
+            self.watch_only = on
+            self._down_since = self._seen = time.monotonic()  # what happened meanwhile is not reported later
+            self._blind = 0
+            if on:
+                ended = self._end_offline_event()
+        self.recorder.rest(on)
+        self._publish(ended)
+        self.changed()
 
     def hub(self, quality: str) -> LiveHub:
         return self._sub.hub if quality == "sub" and self._sub else self._main.hub
@@ -926,7 +950,7 @@ class CameraWorker:
                         pass
                     elif event and event["end"]:
                         news = self._end_offline_event()
-                    elif not event and self._state != "online" and now - self._down_since >= OFFLINE_AFTER:
+                    elif not event and not self.watch_only and self._state != "online" and now - self._down_since >= OFFLINE_AFTER:
                         self._offline_retry = now + 60
                         news = self._begin_offline_event()
                 self._publish(news)
@@ -936,7 +960,7 @@ class CameraWorker:
     def _check_detection(self) -> None:
         """Without detection nobody asks for footage, so all of it is kept until detection is back."""
         now = time.monotonic()
-        if (self._sub or self._main).seeing:
+        if (self._sub or self._main).seeing or self.watch_only:
             self._seen, self._blind = now, 0
         elif self._main.up and now - self._seen >= OFFLINE_AFTER:
             self._blind += 1
@@ -963,13 +987,14 @@ class CameraWorker:
             return None
         event["end"] = event["end"] or max(time.time(), event["start"])
         try:
-            self.ctx.db.execute("UPDATE events SET end=? WHERE id=?", (event["end"], event["id"]))
+            stored = self.ctx.db.execute("UPDATE events SET end=? WHERE id=?", (event["end"], event["id"]))
         except Exception:  # _watch() tries again; the camera itself is fine
             log.exception("%s: could not close an offline event", self.cam.id)
             self._offline_retry = time.monotonic() + 60
             return None
         self._offline_event, self._offline_retry = None, 0.0
-        return {"type": "event", "phase": "end", "event": event}
+        # Deleted by the user meanwhile: announcing its end would bring it back on every open page.
+        return {"type": "event", "phase": "end", "event": event} if stored else None
 
     def _publish(self, message: dict[str, Any] | None) -> None:
         if message:

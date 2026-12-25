@@ -1,13 +1,14 @@
 /* Events: what the cameras noticed, newest first, and a viewer that plays each event in place.
    Address: /events[/<id>]?camera=&type=&zone=&day=YYYY-MM-DD&starred=1&unreviewed=1&q=  so a view can be bookmarked,
-   and Back returns to it. Keys: J/K next and previous event, Space play, S star, R reviewed, Esc close. */
+   and Back returns to it. Keys: J/K next and previous event, Space play, S star, R reviewed, Delete, Esc close.
+   Administrators can also choose several events and delete them together. */
 import { html, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from '/vendor/preact.js';
 import {
   api, cameras as cameraStore, exportUrl, isAbort, now, refreshUnreviewed, thumbUrl, unreviewed as unreviewedStore, useBus, useIsAdmin, useStore,
 } from './api.js';
 import { ClipPlayer } from './player.js';
 import {
-  Button, DetectionTag, Empty, ErrorState, EventThumb, Icon, IconButton, LABELS, Link, Loading, Menu, detection, fmt, go, route, toast, undoToast, useAsync, useNow,
+  Button, DetectionTag, Empty, ErrorState, EventThumb, Icon, IconButton, LABELS, Link, Loading, Menu, confirmAction, detection, fmt, go, route, toast, undoToast, useAsync, useNow,
 } from './ui.js';
 
 const PAGE = 60;
@@ -87,9 +88,10 @@ function useEventList(filters, key, atTop) {
     box.request?.abort();
     const request = box.request = new AbortController();
     const last = mode === 'more' ? box.state.events.at(-1) : null;
+    const known = new Set((mode === 'refresh' && box.state.events ? box.state.events : []).map((e) => e.id));
     set((s) => (mode === 'first' ? BLANK : { ...s, loading: true, error: null }));
     try {
-      const page = await api.get('/events', { ...toQuery(box.filters), limit: PAGE, before: last?.start, before_id: last?.id }, { signal: request.signal });
+      const page = await api.get('/events', { ...toQuery(box.filters), limit: Math.min(500, Math.max(PAGE, known.size)), before: last?.start, before_id: last?.id }, { signal: request.signal });
       if (request.signal.aborted) return;
       const { reviewing } = box; // marked as reviewed here, but not sent yet because it can still be undone
       const events = page.events.filter((e) => !box.gone.has(e.id))
@@ -103,7 +105,11 @@ function useEventList(filters, key, atTop) {
         if (mode === 'more') return { ...s, events: merge(old, events), more: page.more, loading: false };
         // After a lost connection: when the newest page doesn't reach what is shown, events are missing in between.
         const joins = mode === 'refresh' && old.length && (!page.more || page.events.some((e) => old.some((o) => o.id === e.id)));
-        return joins ? { ...s, events: merge(old, events), fresh: [], loading: false } : { ...BLANK, events, more: page.more, loading: false };
+        if (!joins) return { ...BLANK, events, more: page.more, loading: false };
+        // What was shown before but is missing from the answer was deleted meanwhile, as far back as the answer goes.
+        const found = new Set(page.events.map((e) => e.id)), end = page.more ? page.events.at(-1) : null;
+        const left = old.filter((e) => !known.has(e.id) || found.has(e.id) || (end && compare(e, end) > 0));
+        return { ...s, events: merge(left, events), more: s.more && page.more, fresh: [], loading: false };
       });
     } catch (error) {
       if (!isAbort(error) && !request.signal.aborted) set((s) => ({ ...s, loading: false, error }));
@@ -115,6 +121,17 @@ function useEventList(filters, key, atTop) {
     return () => latest.current.request?.abort();
   }, [key]);
   useBus('resync', () => load(latest.current.state.events ? 'refresh' : 'first'));
+  const remove = useCallback((ids) => {
+    for (const id of ids) latest.current.gone.add(id);
+    const left = (list) => list.filter((e) => !latest.current.gone.has(e.id));
+    set((s) => (s.events ? { ...s, events: left(s.events), fresh: left(s.fresh) } : s));
+  }, []);
+  useBus('events_deleted', ({ ids }) => { // here, or by somebody else
+    const { events } = latest.current.state, gone = new Set(ids);
+    const emptied = events?.length > 0 && events.every((e) => gone.has(e.id));
+    remove(ids);
+    if (emptied) load('first'); // older ones may not have been loaded yet
+  });
   useBus('event', ({ event }) => set((s) => {
     if (!s.events || latest.current.gone.has(event.id)) return s;
     // The camera side doesn't know what people marked meanwhile.
@@ -134,10 +151,9 @@ function useEventList(filters, key, atTop) {
     showFresh: useCallback(() => set((s) => (s.fresh.length ? { ...s, events: merge(s.events, s.fresh), fresh: [] } : s)), []),
     /* change(event) returns the event as it should be shown from now on. */
     apply: useCallback((change) => set((s) => (s.events ? { ...s, events: s.events.map(change), fresh: s.fresh.map(change) } : s)), []),
-    remove: useCallback((id) => {
-      latest.current.gone.add(id);
-      set((s) => (s.events ? { ...s, events: s.events.filter((e) => e.id !== id), fresh: s.fresh.filter((e) => e.id !== id) } : s));
-    }, []),
+    remove,
+    isGone: (id) => latest.current.gone.has(id),
+    reload: () => load('first'),
     restore: useCallback((event) => {
       latest.current.gone.delete(event.id);
       set((s) => (s.events && matches(event, latest.current.filters) ? { ...s, events: merge(s.events, [event]) } : s));
@@ -146,8 +162,19 @@ function useEventList(filters, key, atTop) {
   };
 }
 
-function Card({ event, camera, selected, open }) {
+/* `chosen` is undefined unless events are being chosen for deletion; the card is then a checkbox instead of a link. */
+function Card({ event, camera, selected, open, chosen, choose }) {
   const d = detection(event);
+  const content = html`<span class="event-picture"><${EventThumb} event=${event} />
+      ${!event.reviewed && html`<span class="event-new">New</span>`}
+      ${!!event.starred && html`<span class="event-star"><${Icon} name="star" size=${16} solid label="Starred" /></span>`}
+      ${chosen !== undefined && html`<span class="event-check">${chosen && html`<${Icon} name="check" size=${18} />`}</span>`}</span>
+    <span class="event-line"><${DetectionTag} event=${event} full=${event.kind !== 'tamper'} /><time class=${event.end ? '' : 'strong'}>${event.end ? fmt.clock(event.start) : 'Now'}</time></span>
+    <span class="event-camera truncate">${camera}</span>
+    ${event.description && html`<span class="event-text">${event.description}</span>`}`;
+  if (chosen !== undefined) {
+    return html`<button type="button" role="checkbox" aria-checked=${chosen ? 'true' : 'false'} class="event-card ${event.reviewed ? 'is-reviewed' : ''}" data-id=${event.id} onClick=${(e) => choose(event, e.shiftKey)}>${content}</button>`;
+  }
   const href = address(event.id, readFilters(route.get().query));
   // With the viewer already open the address is replaced, so that one Back returns to the list.
   const click = (e) => {
@@ -155,18 +182,11 @@ function Card({ event, camera, selected, open }) {
     e.preventDefault();
     go(href, { replace: true });
   };
-  return html`<${Link} class="event-card ${event.reviewed ? 'is-reviewed' : ''}" href=${href} onClick=${click} data-id=${event.id} aria-current=${selected ? 'true' : undefined} title=${d.name}>
-    <span class="event-picture"><${EventThumb} event=${event} />
-      ${!event.reviewed && html`<span class="event-new">New</span>`}
-      ${!!event.starred && html`<span class="event-star"><${Icon} name="star" size=${16} solid label="Starred" /></span>`}</span>
-    <span class="event-line"><${DetectionTag} event=${event} full=${event.kind !== 'tamper'} /><time class=${event.end ? '' : 'strong'}>${event.end ? fmt.clock(event.start) : 'Now'}</time></span>
-    <span class="event-camera truncate">${camera}</span>
-    ${event.description && html`<span class="event-text">${event.description}</span>`}
-  <//>`;
+  return html`<${Link} class="event-card ${event.reviewed ? 'is-reviewed' : ''}" href=${href} onClick=${click} data-id=${event.id} aria-current=${selected ? 'true' : undefined} title=${d.name}>${content}<//>`;
 }
 
 /* One grid per day. The first event of each hour carries the hour, like the ticks of a ruler. */
-function Days({ events, names, selected, today }) {
+function Days({ events, names, selected, today, chosen, choose }) {
   const days = [];
   let hour;
   for (const event of events) {
@@ -185,8 +205,8 @@ function Days({ events, names, selected, today }) {
       <h2>${name}${(name === 'Today' || name === 'Yesterday') && html` <span>${fmt.longDay(t)}</span>`}</h2>
       <ol class="events-grid">${items.map(({ event, hour: starts }) => html`<li key=${event.id} class=${starts ? 'starts-hour' : ''}>
         ${starts && html`<h3>${fmt.clock(starts)}</h3>`}
-        <${Card} event=${event} camera=${names.get(event.camera) ?? event.camera} selected=${event.id === selected} open=${!!selected} /></li>`)}</ol></section>`;
-  }), [events, names, selected, today]);
+        <${Card} event=${event} camera=${names.get(event.camera) ?? event.camera} selected=${event.id === selected} open=${!!selected} chosen=${chosen?.has(event.id)} choose=${choose} /></li>`)}</ol></section>`;
+  }), [events, names, selected, today, chosen]);
 }
 
 /* Loads the next page a little before it is needed. */
@@ -202,6 +222,116 @@ function More({ list }) {
   return html`<div ref=${ref} class="events-more">${list.error
     ? html`<p role="alert">${list.error.message}</p><${Button} icon="refresh" onClick=${list.retry}>Try again<//>`
     : list.more ? html`<${Loading} label="Loading older events" rows=${1} />` : html`<p class="muted small">That is everything.</p>`}</div>`;
+}
+
+const FOOTAGE_GOES = 'Here, and on your NAS or cloud. Parts that show another event too are kept.';
+
+// --- deleting several -----------------------------------------------------
+/* Choosing events and deleting them. `chosen` maps the id of each to whether it is starred; null = not choosing. */
+function useDeletion(list, filters, key) {
+  const [chosen, setChosen] = useState(null);
+  const [busy, showBusy] = useState(''); // '', 'all' while "Select all" collects, 'delete'
+  const last = useRef(null), request = useRef(null), shown = useRef(), working = useRef(''), round = useRef(0);
+  shown.current = list.events;
+  const setBusy = (value) => showBusy(working.current = value);
+  const stop = useCallback(() => {
+    request.current?.abort();
+    round.current += 1;
+    last.current = null;
+    setChosen(null);
+    setBusy('');
+  }, []);
+  useEffect(() => stop, [key]); // what was chosen may no longer be in sight
+
+  /* With Shift, everything from the last clicked event up to this one becomes what that one is: chosen or not. */
+  const choose = useCallback((event, range) => {
+    if (working.current) return;
+    const events = shown.current ?? [], anchor = last.current;
+    const from = range ? events.findIndex((e) => e.id === anchor) : -1, to = events.findIndex((e) => e.id === event.id);
+    last.current = event.id;
+    setChosen((old) => {
+      const next = new Map(old);
+      if (from >= 0 && to >= 0) {
+        for (const e of events.slice(Math.min(from, to), Math.max(from, to) + 1)) {
+          if (next.has(anchor)) next.set(e.id, !!e.starred);
+          else next.delete(e.id);
+        }
+      } else if (!next.delete(event.id)) next.set(event.id, !!event.starred);
+      return next;
+    });
+  }, []);
+
+  /* Everything that matches the filters, also what the list has not loaded yet. A star means "keep this", so starred
+     events are left out unless the list is of those. */
+  const chooseAll = async () => {
+    const { signal } = request.current = new AbortController();
+    const question = toQuery(filters), t = now(), next = new Map();
+    setBusy('all');
+    try {
+      for (let end = null, more = true; more;) {
+        const page = await api.get('/events', { ...question, to: Math.min(question.to ?? t, t), limit: 500, before: end?.start, before_id: end?.id }, { signal });
+        for (const e of page.events) if ((filters.starred || !e.starred) && !list.isGone(e.id)) next.set(e.id, !!e.starred);
+        end = page.events.at(-1);
+        more = page.more;
+      }
+      if (signal.aborted) return;
+      setChosen((old) => new Map([...old ?? [], ...next])); // starred ones chosen by hand stay chosen
+      if (!next.size) toast('Only starred events are left. Choose them one by one to delete them.', { kind: 'info' });
+    } catch (error) {
+      if (isAbort(error) || signal.aborted) return;
+      toast(`The events couldn't be selected. ${error.message}`, { kind: 'error' });
+    }
+    setBusy('');
+  };
+
+  const run = async () => {
+    const ids = [...chosen.keys()], stars = [...chosen.values()].filter(Boolean).length;
+    const count = ids.length === 1 ? '1 event' : `${fmt.number(ids.length)} events`;
+    const answer = await confirmAction({
+      title: `Delete ${count}?`, confirm: `Delete ${count}`,
+      body: `This can't be undone. The pictures go too.${stars ? ` ${stars === 1 ? '1 of them is' : `${fmt.number(stars)} of them are`} starred; that video will no longer be kept forever.` : ''}`,
+      option: { label: 'Also delete the video', hint: `${FOOTAGE_GOES} Otherwise the video stays until it expires.` },
+    });
+    if (!answer) return;
+    setBusy('delete');
+    const mine = round.current; // changes when the filters do; what is chosen after that is none of our business
+    const done = new Set();
+    let failed;
+    try {
+      for (let i = 0; i < ids.length; i += 1000) {
+        const batch = ids.slice(i, i + 1000);
+        await api.post('/events/delete', { ids: batch, footage: answer.option });
+        for (const id of batch) done.add(id);
+      }
+    } catch (error) {
+      failed = error;
+    }
+    const emptied = !shown.current?.some((e) => !done.has(e.id));
+    list.remove(done);
+    if (emptied) list.reload(); // older ones may not have been loaded yet
+    refreshUnreviewed();
+    const current = round.current === mine;
+    if (failed) {
+      if (current) {
+        setChosen((old) => old && new Map([...old].filter(([id]) => !done.has(id))));
+        setBusy('');
+      }
+      toast(`${done.size ? `Only ${fmt.number(done.size)} of ${count} were deleted.` : "The events weren't deleted."} ${failed.message}`, { kind: 'error' });
+    } else {
+      if (current) stop();
+      toast(`${count} deleted${answer.option ? ' with the video' : ''}`);
+    }
+  };
+  return { chosen, busy, choose, chooseAll, run, stop, start: () => setChosen(new Map()) };
+}
+
+function DeleteBar({ deletion, close }) {
+  const { chosen, busy } = deletion;
+  return html`<div class="events-choice" role="group" aria-label="Delete events">
+    <${IconButton} icon="close" label="Cancel (Esc)" disabled=${busy === 'delete'} onClick=${close} />
+    <p aria-live="polite">${chosen.size ? `${fmt.number(chosen.size)} selected` : 'Choose events'}</p>
+    <${Button} busy=${busy === 'all'} disabled=${!!busy} title="Every event that matches the filters, except starred ones" onClick=${deletion.chooseAll}>Select all<//>
+    <${Button} variant="danger" icon="trash" busy=${busy === 'delete'} disabled=${!chosen.size || !!busy} onClick=${deletion.run}>Delete<//></div>`;
 }
 
 // --- filter bar -----------------------------------------------------------
@@ -364,7 +494,10 @@ function Viewer({ event, previous, next, step, close, actions, heading }) {
       ${admin && footage.data?.length !== 0 && html`<${Button} icon="download" onClick=${() => downloadClip(event, name, whole)}>Download<//>`}
       ${!event.end && html`<${Button} icon="play" href=${`/?camera=${encodeURIComponent(event.camera)}`}>Watch live<//>`}
       ${range.to === null && event.end && html`<${Button} icon="play" onClick=${() => setRange(whole)}>Play the whole event<//>`}
-      ${admin && html`<${Menu} label="More actions" items=${[{ label: 'Delete event', hint: 'The footage stays until it expires', icon: 'trash', danger: true, onSelect: () => actions.remove(event) }]} />`}
+      ${admin && html`<${Menu} label="Delete" class="btn" items=${[
+        { label: 'Delete event', hint: 'The video stays until it expires', icon: 'trash', danger: true, onSelect: () => actions.remove(event) },
+        { label: 'Delete event and video', hint: FOOTAGE_GOES, icon: 'trash', danger: true, onSelect: () => actions.remove(event, true) },
+      ]}><${Icon} name="trash" size=${18} /><span class="btn-text">Delete</span><${Icon} name="down" size=${14} /><//>`}
     </div>
     ${event.description && html`<p class="event-description">${event.description}</p>`}
     <dl class="event-facts">${facts.map(([term, value]) => html`<div key=${term}><dt>${term}</dt><dd>${value}</dd></div>`)}</dl>
@@ -390,6 +523,18 @@ export function EventsPage() {
   const scroller = useRef(null), heading = useRef(null), pressed = useRef(0);
   const list = useEventList(filters, key, () => (scroller.current?.scrollTop ?? 0) < 100);
   const { events } = list;
+  const deletion = useDeletion(list, filters, key);
+  const { chosen } = deletion;
+  const deleteButton = useRef(null);
+  useEffect(() => { if (id) deletion.stop(); }, [id]); // Back reopened an event
+  const startDeleting = () => {
+    if (id) close(); // a click on a card now chooses it instead of opening it
+    deletion.start();
+  };
+  const stopDeleting = () => {
+    deletion.stop();
+    setTimeout(() => deleteButton.current?.querySelector('button')?.focus());
+  };
 
   // The open event normally comes from the list; a link to an old one is fetched by itself.
   const listed = id ? events?.find((e) => e.id === id) : undefined;
@@ -454,15 +599,15 @@ export function EventsPage() {
   const actions = {
     review: (e) => patch(e, 'reviewed', e.reviewed ? 0 : 1, "The event wasn't changed."),
     star: (e) => patch(e, 'starred', e.starred ? 0 : 1, "The star wasn't changed."),
-    remove(e) {
+    remove(e, footage = false) {
       const beside = next ?? previous;
-      list.remove(e.id);
+      list.remove([e.id]);
       go(address(beside?.id, filters), { replace: true });
-      undoToast('Event deleted', {
+      undoToast(footage ? 'Event and video deleted' : 'Event deleted', {
         undo: () => list.restore(e),
         commit: async () => {
           try {
-            await api.del(`/events/${encodeURIComponent(e.id)}`);
+            await api.del(`/events/${encodeURIComponent(e.id)}`, { footage });
             refreshUnreviewed();
           } catch (error) {
             if (error.status === 404) return;
@@ -512,12 +657,16 @@ export function EventsPage() {
   keys.current = (e) => {
     if (busyElsewhere(e)) return;
     const pressedKey = e.key.length === 1 ? e.key.toLowerCase() : e.key;
-    if (pressedKey === 'j') step(1);
+    if (chosen) {
+      if (pressedKey !== 'Escape' || deletion.busy === 'delete') return;
+      stopDeleting();
+    } else if (pressedKey === 'j') step(1);
     else if (pressedKey === 'k') step(-1);
     else if (!event) return;
     else if (pressedKey === 'Escape' && !document.fullscreenElement) close();
     else if (pressedKey === 'r' && !e.repeat) actions.review(event);
     else if (pressedKey === 's' && admin && !e.repeat) actions.star(event);
+    else if (pressedKey === 'Delete' && admin && !e.repeat) actions.remove(event);
     else if (pressedKey === ' ' && !e.target.closest?.('button, a')) document.querySelector('.event-viewer .clip-bar button')?.click();
     else return;
     e.preventDefault();
@@ -534,15 +683,17 @@ export function EventsPage() {
     list.showFresh();
     scroller.current.scrollTo({ top: 0 });
   };
-  return html`<div class="events ${id ? 'is-open' : ''}">
+  return html`<div class="events ${id ? 'is-open' : ''} ${chosen ? 'is-choosing' : ''}">
     <div class="events-list" ref=${scroller} onScroll=${scroll}>
       <header class="events-head"><h1>Events</h1><${Search} value=${filters.q} onChange=${(q) => change({ q })} />
-        ${hasNew && html`<${Button} icon="check" disabled=${!events?.some((e) => !e.reviewed) && filtered} onClick=${reviewAll} title=${filtered ? 'Marks every event that matches the filters' : 'Marks every event up to now'}>${filtered ? 'Mark these reviewed' : 'Mark all reviewed'}<//>`}</header>
+        ${hasNew && html`<${Button} icon="check" disabled=${!events?.some((e) => !e.reviewed) && filtered} onClick=${reviewAll} title=${filtered ? 'Marks every event that matches the filters' : 'Marks every event up to now'}>${filtered ? 'Mark these reviewed' : 'Mark all reviewed'}<//>`}
+        ${admin && !chosen && events?.length > 0 && html`<span ref=${deleteButton} class="events-delete"><${Button} icon="trash" aria-label="Delete events" title="Choose events to delete" onClick=${startDeleting}>Delete events<//></span>`}</header>
       <${Filters} filters=${filters} change=${change} list=${list} />
+      ${chosen && html`<${DeleteBar} deletion=${deletion} close=${stopDeleting} />`}
       ${list.fresh.length > 0 && html`<button type="button" class="events-fresh" onClick=${jump}><${Icon} name="up" size=${16} />${list.fresh.length === 1 ? '1 new event' : `${list.fresh.length} new events`}</button>`}
       ${!events ? (list.error ? html`<${ErrorState} error=${list.error} title="The events didn't load" retry=${list.retry} />` : html`<div class="events-grid events-loading" role="status" aria-label="Loading events">${Array.from({ length: 12 }, (_, i) => html`<div key=${i} class="skeleton"></div>`)}</div>`)
         : !events.length ? html`<${Nothing} filters=${filters} change=${change} />`
-          : html`<${Days} events=${events} names=${names} selected=${id} today=${today} /><${More} list=${list} />`}
+          : html`<${Days} events=${events} names=${names} selected=${id} today=${today} chosen=${chosen} choose=${deletion.choose} /><${More} list=${list} />`}
     </div>
     ${id && html`<div class="events-viewer">${event ? html`<${Viewer} key=${id} event=${event} ...${{ previous, next, step, close, actions, heading }} />`
       : single.error?.status === 404 ? html`<${Empty} icon="events" title="This event is gone" action=${html`<${Button} onClick=${close}>Back to the list<//>`}>It was deleted, or it expired together with its footage.<//>`

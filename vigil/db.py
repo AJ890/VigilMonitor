@@ -24,7 +24,8 @@ CREATE TABLE IF NOT EXISTS targets(id TEXT PRIMARY KEY, json TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS kv(key TEXT PRIMARY KEY, json TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS segments(
   id INTEGER PRIMARY KEY AUTOINCREMENT,                  -- never reused: it is in URLs and in uploads under way
-  camera TEXT NOT NULL, start REAL NOT NULL, end REAL NOT NULL,
+  camera TEXT NOT NULL,                                  -- '' = deleted by the user, its files are still to be removed
+  start REAL NOT NULL, end REAL NOT NULL,
   size INTEGER NOT NULL, path TEXT UNIQUE NOT NULL,      -- relative, '/' separated; also the key on every target
   mime TEXT NOT NULL,                                    -- full MSE type incl. codecs
   event INTEGER NOT NULL DEFAULT 0,                      -- 1 = overlaps an event (longer retention)

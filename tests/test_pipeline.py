@@ -98,6 +98,50 @@ def kinds(events):
 ALL = [(0, 0), (1, 0), (1, 1), (0, 1)]
 
 
+def test_motion_limit(ctx):
+    truth, draw = walker(lambda t: (0.1 + 0.08 * t, 0.5) if t < 10 else None)
+    levels = {}
+    for ai in (True, False):
+        for limit in (0, 95):
+            ctx.db.execute("DELETE FROM events")
+            ctx.messages.clear()
+            detector = FakeDetector(truth)
+            rig = Rig(ctx, detector, detect=DetectConfig(motion_limit=limit, enabled=ai))
+            rig.run(16, draw=draw)
+            events = rig.close()
+            levels[limit] = max(m["motion"] for m in ctx.messages if m["type"] == "tracks")
+            assert len(events) == (limit == 0) == bool(rig.triggers), (ai, limit)
+            assert limit == 0 or not detector.calls
+    assert levels[0] == levels[95] > 0  # still shown, or nobody could find the right limit
+    assert ctx.db.all("SELECT 1 FROM activity")
+
+
+def test_nobody_else_starts_an_event_below_the_motion_limit(ctx):
+    """Whoever is already followed keeps the AI busy, and it sees everybody."""
+    small = lambda t: [Detection("person", 0.8, (0.5 + 0.02 * (t - T0 - 5), 0.7, 0.03, 0.1))] if t - T0 > 5 else []
+    truth, draw = walker(lambda t: (0.1 + 0.05 * t, 0.3) if t < 14 else None)
+    found = {}
+    for limit in (0, 40):
+        ctx.db.execute("DELETE FROM events")
+        rig = Rig(ctx, FakeDetector(lambda t: truth(t) + small(t)), detect=DetectConfig(motion_limit=limit))
+        real = None
+        for i in range(70):
+            t = i / 5
+            image = SCENE.copy()
+            draw(image, t)
+            if real is None and rig.pipe._motion:
+                real = rig.pipe._motion.update
+
+                def weaker(y, at, real=real):  # much moves at first, then little
+                    m = real(y, at)
+                    m.level = (0.6 if at - T0 < 3 else 0.2) if m.boxes else 0.0
+                    return m
+                rig.pipe._motion.update = weaker
+            rig.pipe.process(make_frame(image, T0 + t, "yard"))
+        found[limit] = len(rig.close())
+    assert found == {0: 2, 40: 1}
+
+
 def test_static_scene_costs_no_inference(ctx):
     detector = FakeDetector()
     rig = Rig(ctx, detector)
@@ -188,6 +232,14 @@ def test_parked_car_makes_no_events(ctx):
     assert [(k["label"], k["stationary"]) for k in shown] == [("car", True)]
     assert kinds(rig.close()) == {("object", "person"): 1, ("loiter", "person"): 1}
     assert [m for m in ctx.messages if m["type"] == "tracks"][-1]["tracks"] == []
+
+
+def test_a_parked_car_that_leaves_starts_its_event_then(ctx):
+    truth, draw = walker(lambda t: (0.2 + 0.08 * max(0, t - 40), 0.5) if t < 49 else None)
+    rig = Rig(ctx, FakeDetector(truth))
+    rig.run(55, draw=draw)
+    (event,) = [e for e in rig.close() if e["kind"] == "object"]
+    assert 29 <= event["start"] - T0 <= 42 and event["end"] - T0 >= 47
 
 
 def test_masked_objects_are_ignored(ctx):

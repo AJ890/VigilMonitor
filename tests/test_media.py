@@ -659,6 +659,48 @@ def test_recording_modes(ctx):
     assert spans(ctx) == []
 
 
+def test_view_only_keeps_nothing_and_recording_resumes_without_a_new_stream(ctx):
+    feed = Feed(ctx, mode="motion", pre_seconds=3, post_seconds=30)
+    feed.run(20)
+    feed.recorder.trigger("motion", feed.now)
+    feed.run(3)
+    feed.recorder.rest(True)  # what was asked for until now is kept, the 30 s after it are not
+    feed.recorder.trigger("motion", feed.now)
+    feed.run(20)
+    assert not feed.recorder.active and not feed.recorder._held
+    feed.init()  # the camera reconnected meanwhile
+    feed.run(10.4)
+    feed.recorder.rest(False)
+    feed.run(5)
+    feed.recorder.trigger("motion", feed.now)
+    feed.run(2)
+    feed.recorder.close(5)
+    kept = spans(ctx)
+    assert kept[0][0] == 17 and max(b for a, b in kept if a < 30) <= 23.2
+    later = [s for s in kept if s[0] > 30]
+    assert later and 54 <= later[0][0] <= 56 and round(later[-1][1]) == 60
+
+
+def test_view_only_reports_no_outage(ctx, tuning):
+    worker = CameraWorker(ctx, Camera(id="cam1", name="c", main_url=f"rtsp://127.0.0.1:{unused_port()}/x"))
+    messages = []
+    ctx.bus.on(messages.append)
+    events = lambda: ctx.db.all("SELECT * FROM events ORDER BY start")  # noqa: E731
+    worker.start()
+    try:
+        wait_for(events, 10, "the outage")
+        worker.set_watch_only(True)
+        assert len(events()) == 1 and events()[0]["end"]
+        time.sleep(4)
+        assert len(events()) == 1 and [m["phase"] for m in messages if m["type"] == "event"] == ["start", "end"]
+        back = time.time()
+        worker.set_watch_only(False)
+        wait_for(lambda: len(events()) == 2, 10, "the outage that goes on")
+        assert events()[1]["start"] >= back - 0.1  # not since before
+    finally:
+        worker.stop()
+
+
 def test_wall_clock(ctx):
     """Contiguous while clocks agree within a second, whatever the network does; corrected when they do not."""
     feed = Feed(ctx, mode="continuous")
@@ -986,6 +1028,19 @@ def test_outages_are_not_measured_with_a_clock_that_can_be_set(ctx, monkeypatch,
         worker.stop()
     row = ctx.db.one("SELECT * FROM events")
     assert row["end"] == row["start"]
+
+
+def test_a_deleted_outage_is_not_announced_again_when_it_ends(ctx):
+    worker = CameraWorker(ctx, Camera(id="cam1", name="c", main_url="rtsp://127.0.0.1/"))
+    messages = []
+    ctx.bus.on(messages.append)
+    for delete in (True, False):
+        worker._begin_offline_event()
+        if delete:
+            ctx.db.execute("DELETE FROM events")
+        end = worker._end_offline_event()
+        assert (end is None) == delete and worker._offline_event is None
+    assert len(ctx.db.all("SELECT * FROM events WHERE end IS NOT NULL")) == 1
 
 
 def test_the_end_of_an_outage_is_stored_later_if_the_database_fails(ctx, monkeypatch):

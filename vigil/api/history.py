@@ -44,6 +44,11 @@ class ReviewBody(BaseModel):
     before: float | None = Field(default=None, ge=0, le=1e11)
 
 
+class DeleteBody(BaseModel):
+    ids: list[Annotated[str, Field(max_length=100)]] = Field(min_length=1, max_length=5000)
+    footage: bool = False
+
+
 class ExportBody(BaseModel):
     camera: str = Field(max_length=48)
     start: float = Field(ge=0, le=1e11)
@@ -130,7 +135,7 @@ def routes(api: Api) -> APIRouter:
 
     @r.get("/api/segments/{segment_id}.mp4")
     def segment_file(segment_id: int, request: Request):
-        row = db.one("SELECT * FROM segments WHERE id=?", (segment_id,)) if abs(segment_id) < 2**63 else None
+        row = db.one("SELECT * FROM segments WHERE id=? AND camera!=''", (segment_id,)) if abs(segment_id) < 2**63 else None
         if row is None:
             raise HTTPException(404, "This footage is no longer stored.")
         size, etag = row["size"], f'"{row["id"]}-{row["size"]}"'
@@ -232,16 +237,27 @@ def routes(api: Api) -> APIRouter:
             return event_view(event_row(event_id))
 
     @r.delete("/api/events/{event_id}")
-    def delete_event(event_id: str):
-        row = event_row(event_id)
-        db.execute("DELETE FROM events WHERE id=?", (event_id,))
-        path = inside(api.ctx.thumbs, row["thumb"])
-        if path:
-            try:
-                path.unlink(missing_ok=True)
-            except OSError as e:
-                log.info("Could not delete %s: %s", path, e)
+    def delete_event(event_id: str, footage: bool = False):
+        if not remove_events([event_id], footage):
+            raise not_found("This event")
         return {"ok": True}
+
+    @r.post("/api/events/delete")
+    def delete_events(body: DeleteBody):
+        """Several at once. Those that are gone already are not an error."""
+        return {"deleted": remove_events(body.ids, body.footage)}
+
+    def remove_events(ids: list[str], footage: bool) -> int:
+        """The events and their pictures. The footage stays until it expires, unless it is to go too."""
+        rows = api.purger.delete_events(ids, footage)
+        for row in rows:
+            try:
+                path = inside(api.ctx.thumbs, row["thumb"])
+                if path:
+                    path.unlink(missing_ok=True)
+            except OSError as e:
+                log.info("Could not delete the picture %s: %s", row["thumb"], e)
+        return len(rows)
 
     @r.post("/api/events/review")
     def review(body: ReviewBody):

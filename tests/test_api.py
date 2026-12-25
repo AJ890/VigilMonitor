@@ -59,12 +59,16 @@ def fragment(n):
 class Worker:
     def __init__(self, cam):
         self.cam, self.state, self.vision, self.hubs = cam, "online", None, {"main": Hub(), "sub": Hub()}
+        self.watched = []
 
     def hub(self, quality):
         return self.hubs[quality]
 
     def trigger(self, kind, t):
         pass
+
+    def set_watch_only(self, on):
+        self.watched.append(on)
 
     def jpeg(self, max_width=None, quality=80):
         return b"\xff\xd8 %s" % str(max_width).encode()
@@ -322,6 +326,14 @@ def test_only_real_changes_restart_a_camera(api, monkeypatch):
     # Only the analysis was swapped; stream and recording went on.
     assert log == [] and api.manager.workers["front-door"] is worker
     assert worker.vision is built[2] and built[1].cam.zones[0].name == "Path"
+    assert api.put("/api/cameras/front-door", json={"watch_only": True}).json()["watch_only"] is True
+    assert worker.vision is None and closed == built[:3] and api.ctx.db.camera("front-door").detect.enabled
+    api.put("/api/cameras/front-door", json={"detect": detect | {"min_score": 0.7}})
+    assert worker.vision is None and len(built) == 3  # still
+    api.put("/api/cameras/front-door", json={"watch_only": False})
+    assert worker.vision is built[3] and built[3].cam.detect.min_score == 0.7
+    assert worker.watched == [False, False, False, True, True, False]
+    assert log == [] and api.manager.workers["front-door"] is worker
     api.put("/api/cameras/front-door", json={"detect": detect | {"fps": 2}})
     api.put("/api/cameras/front-door", json={"enabled": False})
     assert log == [("apply", "front-door")] * 2
@@ -694,6 +706,45 @@ def test_event_changes(api):
     assert api.post("/api/events/review", json={}).status_code == 422
     assert api.delete("/api/events/e1").status_code == 200 and not thumb.exists()
     assert api.get("/api/events/e1").status_code == 404
+
+
+def test_deleting_several_events(api):
+    outside = api.ctx.data / "secret.jpg"
+    outside.write_bytes(b"secret")
+    pictures = [api.ctx.thumbs / f"a/2026-01-01/e{i}.jpg" for i in range(4)]
+    pictures[0].parent.mkdir(parents=True)
+    for i, picture in enumerate(pictures):
+        picture.write_bytes(b"jpeg")
+        add_event(api.ctx, f"e{i}", 100 * i, thumb="../secret.jpg" if i == 1 else f"a/2026-01-01/e{i}.jpg")
+    # An id that is gone already, or sent twice, is not an error and does not count.
+    assert api.post("/api/events/delete", json={"ids": ["e0", "e1", "e2", "e2", "gone", "' OR 1=1 --"]}).json() == {"deleted": 3}
+    assert [e["id"] for e in api.get("/api/events").json()["events"]] == ["e3"]
+    assert [p.exists() for p in pictures] == [False, True, False, True] and outside.exists()
+    assert api.delete("/api/events/e0").status_code == 404
+    for body in ({}, {"ids": []}, {"ids": None}, {"ids": ["x"] * 5001}):  # never "all of them" by mistake
+        assert api.post("/api/events/delete", json=body).status_code == 422
+    assert len(api.get("/api/events").json()["events"]) == 1
+
+
+def test_deleting_events_with_their_footage(api):
+    add_camera(api, "a")
+    old = time.time() - 9000
+    for i in range(4):
+        add_event(api.ctx, f"e{i}", old + 1000 * i)
+        path = api.ctx.recordings / f"a/2026-01-01/00/{i}.mp4"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"video")
+        api.ctx.db.execute("INSERT INTO segments(camera,start,end,size,path,mime) VALUES('a',?,?,5,?,'m')",
+                           (old + 1000 * i - 2, old + 1000 * i + 2, f"a/2026-01-01/00/{i}.mp4"))
+    segments = lambda: [s["id"] for s in api.get("/api/segments", params={"camera": "a", "from": old - 60, "to": old + 9000}).json()]
+    left = lambda: sorted(p.name for p in api.ctx.recordings.rglob("*.mp4"))
+    first, *_, last = segments()
+    assert api.delete("/api/events/e0").status_code == 200 and api.post("/api/events/delete", json={"ids": ["e1"]}).json() == {"deleted": 1}
+    assert len(segments()) == 4
+    assert api.delete("/api/events/e2?footage=true").status_code == 200 and len(segments()) == 3
+    assert api.post("/api/events/delete", json={"ids": ["e3"], "footage": True}).json() == {"deleted": 1}
+    assert len(segments()) == 2 and api.get(f"/api/segments/{last}.mp4").status_code == 404
+    until(lambda: left() == ["0.mp4", "1.mp4"])
 
 
 def test_files_outside_their_folder_are_never_served(api):

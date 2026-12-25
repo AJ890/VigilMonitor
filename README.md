@@ -73,11 +73,12 @@ finds nothing unless it uses host networking (Linux only), so enter the camera's
 ## What it does
 
 - **Live**: the camera's own H.264/H.265 straight to the browser, no plug-in and no re-encoding.
+- **View only**: the switch "Events and recording" above the picture leaves a camera with live video and nothing else.
 - **Recording**: always, on motion, or only when an object is detected, with seconds from before it happened.
 - **AI on the device**: people, vehicles, animals and bags; zones, tripwires, loitering, masks. Each camera can use its own
   model, or motion only.
 - **Motion** that ignores light changes, and **tamper** alerts for a covered, blurred or moved camera.
-- **Events**: searchable, with pictures and clips; star what must never be deleted.
+- **Events**: searchable, with pictures and clips; star what must never be deleted, and delete one or many, with or without their video.
 - **Storage**: this device first, then copies to a NAS (mounted folder, Windows share, or SMB directly), S3-compatible
   clouds (AWS, Cloudflare R2, Backblaze B2, Wasabi, MinIO, Google) and anything rclone reaches (Google Drive, OneDrive,
   Dropbox, Azure, SFTP; rclone must be installed). An outage never stops recording; copies catch up later.
@@ -105,6 +106,9 @@ Intel i5-1335U that was also busy with other work:
 
 Nearly all of the work in a busy scene is the AI, which has one queue and a fixed number of threads: a slower computer looks
 less often instead of falling behind. No Raspberry Pi or similar device has been measured yet.
+
+Too many events? **Detection → Motion limit** ignores every movement below a percentage of "Motion now". Sensitivity is not
+a limit: it decides what counts as movement at all.
 
 Two different frame rates can be set for each camera. **Detection → Analysis rate and size** only limits how often Vigil looks.
 **Stream → Frame rate** changes the camera itself through ONVIF, and with it live view, recordings and network load; not every

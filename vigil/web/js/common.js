@@ -8,11 +8,12 @@
    usePoll(fn, ms, deps) runs fn(signal) now, every ms and on return to the tab, never while the tab is hidden
    cameraProblem(camera) -> what keeps a connected camera from working as configured, in a sentence, or ""
    cameraState(camera) -> {tone, text, note, detail}    streamText(info) -> "H.264 640 × 360, 5 fps, 700 kbps"
+   setWatchOnly(camera, on)  live video only, without footage, events or alerts; or everything again as it is set up
    moment(t) -> "14:32", or "Mon, 3 Mar 14:32" on another day
    shortList(names, most?), objectList(labels, most?) -> "Person, car, truck and 5 more" */
 import { html, useCallback, useEffect, useRef, useState } from '/vendor/preact.js';
-import { isAbort } from './api.js';
-import { Button, FormError, fmt, labelInfo, useLeaveGuard } from './ui.js';
+import { api, cameras, isAbort } from './api.js';
+import { Button, FormError, fmt, labelInfo, toast, useLeaveGuard } from './ui.js';
 
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 
@@ -93,6 +94,17 @@ export const modelName = (file) => MODELS[file]?.[0] ?? file;
 export const modelOptions = (files, current) => [...new Set([...(files ?? []), current])].filter(Boolean)
   .map((value) => ({ value, label: (MODELS[value]?.join(', ') ?? value) + (files && !files.includes(value) ? ' (not available)' : '') }));
 
+export async function setWatchOnly({ id, name }, on) {
+  try {
+    const saved = await api.put(`/cameras/${encodeURIComponent(id)}`, { watch_only: on });
+    cameras.set((c) => ({ ...c, list: c.list.map((x) => (x.id === saved.id ? saved : x)) }));
+    if (on) toast(`${name}: view only. No recording, events or alerts.`, { id: `watch-${id}`, action: { label: 'Undo', run: () => setWatchOnly({ id, name }, false) } });
+    else toast(`${name}: events and recording are on`, { id: `watch-${id}` });
+  } catch (error) {
+    toast(`${name} wasn't changed. ${error.message}`, { kind: 'error', id: `watch-${id}` });
+  }
+}
+
 export function cameraProblem({ enabled, status = {} }) {
   if (enabled === false || !['online', 'starting'].includes(status.state)) return '';
   const warning = status.warning || '', error = (status.state === 'online' && status.error) || '';
@@ -106,6 +118,7 @@ export function cameraState(camera) {
   if (status.state === 'offline') return { tone: 'error', text: status.since ? `Offline since ${moment(status.since)}` : 'Offline', detail: status.error };
   if (problem) return { tone: 'warn', text: status.state === 'online' ? 'Online with a problem' : 'Connecting, with a problem', detail: problem };
   if (status.state !== 'online') return { tone: 'off', text: 'Connecting' };
+  if (camera.watch_only) return { tone: 'ok', text: 'View only', note: 'no recording, events or alerts' };
   if (status.recording) return { tone: 'ok', text: 'Recording' };
   return { tone: 'ok', text: 'Online', note: { off: 'not recording', motion: 'records when something moves', objects: 'records when something is detected' }[record?.mode] };
 }

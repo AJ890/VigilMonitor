@@ -579,6 +579,9 @@ class Notifier:
         """Offer the event to every channel once; zones_only channels may get a second look."""
         event, only = tracked.event, tracked.waiting
         tracked.waiting = set()
+        cam = self.ctx.db.camera(event["camera"])
+        if cam and cam.watch_only:  # switched on since: that ended the event, which would send this at once
+            return
         settings = self.ctx.db.settings()
         kind, camera, label = event["kind"], event["camera"], event.get("label") or ""
         chosen: list[tuple[Channel, tuple[str, ...]]] = []
@@ -593,7 +596,6 @@ class Notifier:
                 chosen.append((channel, key))
         if not chosen:
             return
-        cam = self.ctx.db.camera(camera)
         name = one_line(cam.name if cam else camera, 80)
         image = self._thumb(event) if any(c.snapshot for c, _ in chosen) else None
         self._send(settings, chosen, Alert(kind, event_text(event, name), one_line(settings.site_name),

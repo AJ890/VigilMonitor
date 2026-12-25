@@ -23,7 +23,7 @@ log = logging.getLogger(__name__)
 URLS = ("main_url", "sub_url")
 COSMETIC = {"name", "order"}  # stored, but nothing that runs depends on them
 # What only the analysis uses. It can be swapped while the streams and the recording go on.
-ANALYSIS = {"model", "objects", "min_score", "motion_sensitivity", "tamper", "enabled"}
+ANALYSIS = {"model", "objects", "min_score", "motion_sensitivity", "motion_limit", "tamper", "enabled"}
 # Windows cannot create folders with these names, and a camera's recordings live in a folder named after it.
 RESERVED = {"con", "prn", "aux", "nul", *(f"{p}{n}" for p in ("com", "lpt") for n in range(1, 10))}
 CamId = Annotated[str, Path(max_length=48)]
@@ -169,12 +169,17 @@ def routes(api: Api) -> APIRouter:
         worker = manager.workers.get(cam.id)
         if not changed:
             return
-        if worker is None or changed - {"zones", "detect"} or detect - ANALYSIS:
+        if worker is None or changed - {"zones", "detect", "watch_only"} or detect - ANALYSIS:
             return apply(cam)
         from ..vision.pipeline import VisionPipeline
-        old, worker.vision = worker.vision, VisionPipeline(api.ctx, cam, manager.detector, trigger=worker.trigger)
+        if not cam.watch_only:
+            worker.set_watch_only(False)  # first, or what the analysis asks to record would be ignored
+        old, worker.vision = worker.vision, None if cam.watch_only else VisionPipeline(
+            api.ctx, cam, manager.detector, trigger=worker.trigger)
         if old:
             old.close()
+        if cam.watch_only:
+            worker.set_watch_only(True)
 
     @r.get("/api/cameras")
     def cameras(request: Request):

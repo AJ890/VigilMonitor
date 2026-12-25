@@ -294,6 +294,9 @@ function PlaceDialog({ place, stored, onClose, onSaved }) {
   const dirty = JSON.stringify(draft) !== JSON.stringify(place ?? NEW);
   const Fields = FIELDS[draft.kind];
   const busy = checking.busy || storing.busy;
+  const at = ({ options: o }, keys) => JSON.stringify(keys.map((k) => String(o[k] ?? '').trim().replaceAll('\\', '/').replace(/\/+$/, '')));
+  const changed = (...keys) => place && stored > 0 && at(place, keys) !== at(draft, keys);
+  const moved = changed('path', 'share', 'folder', 'bucket', 'prefix', 'remote'), readdressed = !moved && changed('host', 'endpoint');
   const cut = place && draft.max_gb > 0 && draft.max_gb !== place.max_gb ? (stored ?? 0) - draft.max_gb * GB : 0;
   return html`<${Dialog} side title=${place ? `Edit ${place.name}` : 'Add storage'} onClose=${onClose} busy=${storing.busy} dirty=${dirty} footer=${Fields && html`
       <${Button} onClick=${check} busy=${checking.busy} disabled=${busy}>Test connection<//><span class="spacer"></span>
@@ -302,6 +305,8 @@ function PlaceDialog({ place, stored, onClose, onSaved }) {
       ${!place && html`<${Choices} legend="Where should copies go?" value=${draft.kind} onChange=${choose} options=${Object.entries(KINDS).map(([value, k]) => ({ value, title: k.title, description: k.description }))} />`}
       ${Fields && html`<${TextField} label="Name" maxlength="80" error=${errors.name} value=${draft.name} onChange=${(name) => { set({ name }); setErrors((e) => ({ ...e, name: undefined })); }} />
         <${Fields} key=${draft.kind} options=${draft.options} set=${setOptions} errors=${errors} edit=${!!place} />
+        ${moved && html`<${Banner} tone="warn" title="The copies in the old place stay there">Vigil sends what it still has here to the new place. It no longer plays or deletes the files in the old one, so move or delete those yourself.<//>`}
+        ${readdressed && html`<${Banner} title="Is this the same storage under a new address?">Then nothing changes. If it is another one, the copies on the old one stay there, and Vigil no longer plays or deletes them.<//>`}
         <div class="place-test" aria-live="polite">${checking.busy ? html`<p class="row muted small">Connecting, writing a small file, reading it back and deleting it</p>`
           : test?.ok ? html`<${Status}>Connected. Vigil can write, read and delete there.<//>`
             : test ? html`<div class="form-error"><${Icon} name="warning" size=${18} /><span><strong>The test failed.</strong> ${test.error}</span><${Button} onClick=${store} busy=${storing.busy}>${place ? 'Save anyway' : 'Add anyway'}<//></div>` : null}

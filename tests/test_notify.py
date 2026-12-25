@@ -506,6 +506,21 @@ def test_event_that_ends_early_is_sent_at_once(ctx, notifier, http, monkeypatch)
     wait_for(lambda: http.requests, 3)
 
 
+def test_nothing_is_sent_once_a_camera_is_view_only(ctx, notifier, http, monkeypatch):
+    monkeypatch.setattr(notify, "OBJECT_DELAY", 30)
+    configure(ctx, webhook(http))
+    cam = ctx.db.camera(event()["camera"])
+    publish(ctx, "start", event("a"))
+    ctx.db.save_camera(cam.model_copy(update={"watch_only": True}))
+    publish(ctx, "end", event("a", end=time.time()))  # because the switch closed it
+    time.sleep(0.5)
+    assert not http.requests
+    ctx.db.save_camera(cam)
+    publish(ctx, "start", event("b"))
+    publish(ctx, "end", event("b", end=time.time()))
+    wait_for(lambda: http.requests, 3)  # no cooldown was used up
+
+
 def test_other_kinds_are_immediate_and_missing_thumb_does_not_block(ctx, notifier, http, monkeypatch):
     monkeypatch.setattr(notify, "OBJECT_DELAY", 30)
     monkeypatch.setattr(notify, "THUMB_GRACE", 30)

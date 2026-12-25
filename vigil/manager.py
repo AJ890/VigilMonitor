@@ -80,7 +80,8 @@ class Manager:
             if not cam.enabled:
                 return
             worker = CameraWorker(self.ctx, cam)
-            worker.vision = VisionPipeline(self.ctx, cam, self.detector, trigger=worker.trigger)
+            if not cam.watch_only:
+                worker.vision = VisionPipeline(self.ctx, cam, self.detector, trigger=worker.trigger)
             self.workers[cam.id] = worker
             worker.start()
 

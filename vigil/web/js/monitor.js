@@ -5,11 +5,11 @@ import { html, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useStat
 import {
   api, cameras as cameraStore, exportUrl, loadCameras, now, snapshotUrl, useBus, useIsAdmin, useStore,
 } from './api.js';
-import { cameraProblem } from './common.js';
+import { cameraProblem, setWatchOnly } from './common.js';
 import { Clock, LivePlayer, PlaybackPlayer, RATES, saveFrame, useBoxes, useClock } from './player.js';
 import { Rail, ZOOMS, railSpan, remScale } from './rail.js';
 import {
-  Button, DetectionTag, Empty, ErrorState, EventThumb, Icon, IconButton, Loading, Menu, Segmented, Spinner, detection, fmt, go, labelInfo, route, toast, useAsync, useMedia, useNow, usePref, writePref,
+  Button, DetectionTag, Empty, ErrorState, EventThumb, Icon, IconButton, Loading, Menu, Segmented, Spinner, Toggle, detection, fmt, go, labelInfo, route, toast, useAsync, useMedia, useNow, usePref, writePref,
 } from './ui.js';
 
 const LAYOUTS = [
@@ -84,6 +84,9 @@ function drawBoxes(canvas, video, tracks, ratio) {
   }
 }
 
+const watching = (camera) => camera.enabled !== false && {
+  label: camera.watch_only ? 'Turn events and recording on' : 'View only, no events or recording', icon: camera.watch_only ? 'motion' : 'eye', onSelect: () => setWatchOnly(camera, !camera.watch_only) };
+
 /* `picture`: live video is on screen. Boxes over a still picture would show where things are, not where they are seen. */
 function useTracks({ camera, live, picture, boxes, canvas, video, lag }) {
   const [moving, setMoving] = useState(null); // label of the most important moving object
@@ -119,6 +122,7 @@ function stateWords(camera, live) {
   if (s.state === 'offline') return ['Offline', 'bad'];
   if (s.state === 'error') return ['Not working', 'bad'];
   if (s.state === 'starting') return ['Starting', ''];
+  if (camera.watch_only) return ['View only', ''];
   return [s.recording ? 'Recording' : 'Live', ''];
 }
 
@@ -212,6 +216,7 @@ function Grid({ all, shown, columnsWanted, clock, boxes, admin, onOpen }) {
   const menu = (camera) => {
     const i = all.indexOf(camera);
     return admin && [
+      watching(camera),
       { label: 'Edit camera', icon: 'edit', href: `/cameras/${encodeURIComponent(camera.id)}` },
       all.length > 1 && '-',
       all.length > 1 && { label: 'Move earlier', icon: 'left', disabled: i === 0, onSelect: () => move(i, i - 1) },
@@ -228,6 +233,7 @@ const RECENT = 30;
 function RecentEvents({ cameras, onPick }) {
   const state = useAsync((signal) => api.get('/events', { limit: RECENT }, { signal }), []);
   useBus('resync', state.reload);
+  useBus('events_deleted', state.reload);
   useBus('event', ({ event }) => state.mutate((data) => {
     if (!data) return data;
     const known = data.events.some((e) => e.id === event.id);
@@ -433,6 +439,7 @@ export function MonitorPage() {
   const [range, setRange] = useState(null);
   const [ptz, setPtz] = useState(false);
   const [idle, setIdle] = useState(false);
+  const [switching, setSwitching] = useState(false);
   const live = useClock(clock, (c) => c.live);
   const focused = list.find((c) => c.id === query.camera);
 
@@ -488,6 +495,11 @@ export function MonitorPage() {
   const toggleSound = () => {
     setSound(blocked ? true : !sound);
     setBlocked(false);
+  };
+  const guard = async (on) => {
+    setSwitching(true);
+    await setWatchOnly(focused, !on);
+    setSwitching(false);
   };
   const fullScreen = () => toggleFullScreen(root.current, video.current);
 
@@ -567,9 +579,10 @@ export function MonitorPage() {
       ${focused ? html`<${IconButton} icon="back" label="Back to all cameras (Esc)" onClick=${close} />
         <h1 ref=${heading} tabindex="-1" class="truncate">${focused.name}</h1>${problem ? html`<span class="status status-warn small monitor-state" title=${problem}><${Icon} name="warning" size=${16} /><span class="truncate">${problem}</span></span>`
           : html`<span class="muted small monitor-state">${stateWords(focused, live)[0]}</span><span class="spacer"></span>`}
+        ${admin && !phone && focused.enabled !== false && html`<${Toggle} key=${focused.id} class="guard" label="Events and recording" checked=${!focused.watch_only} disabled=${switching} onChange=${guard} />`}
         ${focused.audio !== false && html`<${IconButton} icon=${quiet ? 'mute' : 'sound'} label=${quiet ? 'Turn sound on' : 'Turn sound off'} onClick=${toggleSound} />`}
         <${IconButton} icon="photo" label="Save snapshot" onClick=${snapshot} />
-        ${phone ? html`<${Menu} label="More" items=${[...extra, boxesTool, screenTool].map((x) => ({ label: x.label, icon: x.icon, onSelect: x.run }))} />` : [...extra, boxesTool, screenTool].map(tool)}`
+        ${phone ? html`<${Menu} label="More" items=${[admin && watching(focused), ...[...extra, boxesTool, screenTool].map((x) => ({ label: x.label, icon: x.icon, onSelect: x.run }))]} />` : [...extra, boxesTool, screenTool].map(tool)}`
       : html`<h1 class="visually-hidden">Monitor</h1><${Segmented} label="Layout" options=${LAYOUTS} value=${layout} onChange=${(v) => { setLayout(v); setPage(0); }} />
         ${pages > 1 && html`<div class="pager"><${IconButton} icon="left" label="Previous cameras" disabled=${at === 0} onClick=${() => setPage(at - 1)} />
           <span class="small">${at + 1} of ${pages}</span><${IconButton} icon="right" label="Next cameras" disabled=${at === pages - 1} onClick=${() => setPage(at + 1)} /></div>`}

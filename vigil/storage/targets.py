@@ -41,6 +41,11 @@ class TargetError(Exception):
         self.config = config
 
 
+class NotAllowed(TargetError):
+    """The target let Vigil in, but not do this one thing. It may still allow the same for other files."""
+    one_file = True
+
+
 class Stopped(Exception):
     """The transfer was abandoned because Vigil or the target is shutting down."""
 
@@ -210,7 +215,7 @@ class Backend:
         if getattr(e, "winerror", None) in (32, 33):
             return TargetError("The file is in use by another program.")
         if code in (errno.EACCES, errno.EPERM):
-            return TargetError("Vigil is not allowed to write here. Check the permissions of the folder.", True)
+            return NotAllowed("Vigil is not allowed to write here. Check the permissions of the folder.", True)
         if code == errno.EROFS:
             return TargetError("The target is read-only.", True)
         return TargetError(f"{type(e).__name__}: {self._scrub(e)}")
@@ -386,7 +391,7 @@ class SmbBackend(Backend):
         if status in (0xC000006D, 0xC000006E) and not self.options.get("username"):
             return TargetError("The NAS does not let anybody in without an account. Enter a user name and password.", True)
         if status in self._STATUS:
-            return TargetError(*self._STATUS[status])
+            return (NotAllowed if status == 0xC0000022 else TargetError)(*self._STATUS[status])
         name = type(e).__name__
         if name == "SMBAuthenticationError":
             if "guest" in str(e).lower():
@@ -547,7 +552,7 @@ class S3Backend(Backend):
 
         if isinstance(e, S3Error):
             if e.code in self._CODES:
-                return TargetError(*self._CODES[e.code])
+                return (NotAllowed if e.code == "AccessDenied" else TargetError)(*self._CODES[e.code])
             if e.code in ("AuthorizationHeaderMalformed", "PermanentRedirect", "InvalidRegionName", "Redirect"):
                 return TargetError(f"The region is wrong for this bucket. {self._scrub(e.message or '')}", True)
             return TargetError(f"The cloud answered {e.code}: {self._scrub(e.message or '')}")

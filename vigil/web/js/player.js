@@ -607,7 +607,9 @@ class SegmentEngine {
     showLast(still, id);
     this.onError = () => this.decodeFailed();
     video.addEventListener('error', this.onError);
-    this.off = on('segment', (m) => { if (m.camera === id && m.start < this.to) this.stale = true; });
+    const offs = [on('segment', (m) => { if (m.camera === id && m.start < this.to) this.stale = true; }),
+      on('events_deleted', (m) => { if (m.footage) this.stale = true; })]; // or it would wait for footage that is gone
+    this.off = () => offs.forEach((off) => off());
     clock.add(this);
     this.sync();
     this.pump();

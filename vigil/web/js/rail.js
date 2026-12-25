@@ -33,7 +33,7 @@ class RailData {
     this.block = null; // {ids, from, to, open}: what is loaded; open = reaches the present
     this.failed = false;
     this.offs = ['segment', 'event', 'tracks'].map((type) => on(type, (m) => this.receive(m)));
-    this.offs.push(on('resync', () => { this.block = null; this.wanted = null; changed(); }));
+    for (const type of ['resync', 'events_deleted']) this.offs.push(on(type, () => { this.block = null; this.wanted = null; changed(); }));
   }
 
   fits(block, ids, from, to) {

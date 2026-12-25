@@ -333,7 +333,7 @@ ROUTES = {
     "admin": "GET /api/users|POST /api/users|PATCH /api/users/{user_id}|DELETE /api/users/{user_id}|POST /api/cameras"
              "|PUT /api/cameras/{cam_id}|DELETE /api/cameras/{cam_id}|POST /api/cameras/order|POST /api/probe"
              "|POST /api/discover|POST /api/onvif/streams|POST /api/cameras/{cam_id}/ptz|GET /api/cameras/{cam_id}/encoders"
-             "|PUT /api/cameras/{cam_id}/encoders|DELETE /api/events/{event_id}"
+             "|PUT /api/cameras/{cam_id}/encoders|DELETE /api/events/{event_id}|POST /api/events/delete"
              "|POST /api/exports|DELETE /api/exports/{export_id}|GET /api/targets|POST /api/targets"
              "|PUT /api/targets/{target_id}|DELETE /api/targets/{target_id}|POST /api/targets/test"
              "|POST /api/targets/{target_id}/retry|GET /api/settings|PUT /api/settings|POST /api/channels/test"

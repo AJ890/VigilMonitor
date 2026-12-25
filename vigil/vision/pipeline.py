@@ -49,6 +49,8 @@ TRACKS_STALE = 1.5  # older boxes of moving objects are not shown: a wrong box i
 TRACKS_IDLE_EVERY = 2.0  # when only stationary objects are left
 MOTION_CONFIRM = 2  # moving frames in a row; a single one is usually a glitch
 MOTION_EVENT_FRAMES = 3
+APPEARED_SECONDS = 10.0  # an event starts at most this long before it was certain
+LIMIT_SECONDS = 2.0  # what starts within this long after enough motion belongs to it: the AI answers a little later
 MOTION_EVENT_GAP = 8.0  # motion events closer together than this are one event
 ZONE_EXIT_SECONDS = 2.0  # boxes jitter at the edge of a zone
 LINE_MARGIN = 0.06  # of the object's height, against jitter on a line
@@ -104,6 +106,7 @@ class VisionPipeline:
         self._motion_event: Event | None = None
         self._motion_run = 0
         self._motion_t = -math.inf  # last frame with confirmed motion
+        self._enough_t = -math.inf  # last frame with at least detect.motion_limit
         self._ai_on = False
         self._recheck = False
         self._reset_pace()
@@ -123,6 +126,10 @@ class VisionPipeline:
         motion = self._motion.update(frame.yuv[:frame.height], t)
         tamper = self._tamper.update(self._motion.small, t) if self._tamper else None
         triggers: list[tuple[str, float]] = []
+        level = motion.level  # shown and stored as it is, also below the limit
+        enough = bool(motion.boxes) and level * 100 >= self._cam.detect.motion_limit
+        if motion.boxes and not enough:
+            motion = Motion(level)
         with self._lock:
             if self._closed:
                 return
@@ -130,7 +137,9 @@ class VisionPipeline:
                 self._drop_everything(self._t)
             self._t = t
             self._arrived = time.monotonic()
-            self._log.activity(t, motion.level)
+            if enough:
+                self._enough_t = t
+            self._log.activity(t, level)
             self._follow_tamper(tamper, frame)
             self._motion_run = self._motion_run + 1 if motion.boxes else 0
             if self._motion_run >= MOTION_CONFIRM:
@@ -150,7 +159,7 @@ class VisionPipeline:
             else:
                 self._follow_motion(motion, frame)
             triggers += self._take_alarms()
-            message = self._tracks_message(motion.level)
+            message = self._tracks_message(level)
         for kind, when in triggers:
             self._trigger(kind, when)
         if message:
@@ -207,7 +216,7 @@ class VisionPipeline:
                 self._log.close(ev, t)
         self._tamper_event = self._motion_event = None
         self._motion_run = 0
-        self._motion_t = -math.inf
+        self._motion_t = self._enough_t = -math.inf
         self._reset_pace()
 
     def _reset_pace(self) -> None:
@@ -288,6 +297,11 @@ class VisionPipeline:
         return any(rules.in_polygon(rules.anchor(box), m) for m in self._masks)
 
     # --- lock held again -------------------------------------------------------
+    def _may_start(self, t: float) -> bool:
+        """Once somebody is followed the AI goes on looking, and sees others too. Their events also need the motion
+        that the user asked for."""
+        return not self._cam.detect.motion_limit or t - self._enough_t <= LIMIT_SECONDS
+
     def _follow(self, k: Track, frame: "Frame") -> None:
         """Apply the rules to a track that was just seen."""
         t = frame.t
@@ -313,10 +327,13 @@ class VisionPipeline:
             quality = _quality(k)
             names = [z.name for z in self._zones if z.id in f.stays]
             if f.event is None:
-                # The first event starts when the object appeared, not when it was finally sure.
-                f.event = self._log.open("object", t if f.had_event else k.first, t, frame, clip(k.box), k.label,
-                                         k.peak, names, k.id, quality)
-                f.had_event = True
+                if self._may_start(t):
+                    # The first event starts when the object appeared, not when it was finally sure. But something
+                    # that stood there for hours, or stayed below the limit, starts with what it does now.
+                    start = t if f.had_event else max(k.first, t - APPEARED_SECONDS)
+                    f.event = self._log.open("object", start, t, frame, clip(k.box),
+                                             k.label, k.peak, names, k.id, quality)
+                    f.had_event = True
             else:
                 ev = f.event
                 added = [n for n in names if n not in ev.zones] if entered else []
@@ -343,7 +360,7 @@ class VisionPipeline:
             if before is None or before[0] == side:
                 continue
             way = rules.line_crossing(before[1], spot, a, b)
-            if way and z.direction in ("both", way):
+            if way and z.direction in ("both", way) and self._may_start(frame.t):
                 ev = self._open_rule("line", k, z, frame)
                 self._log.close(ev, frame.t)
 

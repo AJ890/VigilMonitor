@@ -18,6 +18,8 @@
 .monitor-bar h1 { font-size: var(--t15); line-height: 1.3; margin-left: 4px; }
 .monitor-state { margin-left: 8px; white-space: nowrap; }
 .monitor-state.status { flex: 1 1 0; min-width: 0; }
+.guard { flex: none; gap: 10px; min-height: 0; margin: 0 8px; }
+.guard label { font-size: var(--t13); }
 .pager { display: flex; align-items: center; gap: 2px; margin-left: 8px; white-space: nowrap; }
 .monitor-stage { flex: 1; min-height: 0; display: flex; gap: 8px; padding: 0 8px; }
 
